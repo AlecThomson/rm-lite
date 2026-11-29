@@ -62,6 +62,9 @@ def run_rmclean_from_synth(
     auto_threshold: float = 1,
     max_iter: int = 100_000,
     gain: float = 0.1,
+    cycle_factor: float = 0.8,
+    noise_samples: int | None = None,
+    clark: bool = False,
     mask_arr: NDArray[np.bool_] | None = None,
     moment_threshold_snr: float = 5.0,
     multiscale: bool = False,
@@ -80,6 +83,9 @@ def run_rmclean_from_synth(
         auto_threshold (float, optional): Cleaning threshold in SNR. Defaults to 1.
         max_iter (int, optional): Maximum CLEAN iterations. Defaults to 10_000.
         gain (float, optional): CLEAN gain. Defaults to 0.1.
+        cycle_factor (float, optional): Regrow the adaptive mask when the peak falls to this fraction of its last value. Defaults to 0.8.
+        noise_samples (int | None, optional): Most off-source channels for the adaptive mask's noise estimate; None for all. Defaults to None.
+        clark (bool, optional): Clark minor cycles, see `rm_lite.utils.clean.RMCleanOptions`. Defaults to False.
         mask_arr (NDArray[np.bool_] | None, optional): Optional mask array. Defaults to None.
         moment_threshold_snr (float, optional): SNR cut (times the theoretical FDF noise) applied to the clean FDF amplitudes before computing the Faraday moments. Defaults to 5.0.
         multiscale (bool, optional): Use multiscale RM-CLEAN (recovers Faraday-thick structure). Defaults to False.
@@ -154,6 +160,9 @@ def run_rmclean_from_synth(
             max_iter=max_iter,
             gain=gain,
             fdf_noise=float(theoretical_noise.fdf_error_noise),
+            cycle_factor=cycle_factor,
+            noise_samples=noise_samples,
+            clark=clark,
         ),
         multiscale_options=multiscale_options,
         phi_max_scale_radm2=float(fdf_parameters["phi_max_scale_radm2"][0]),

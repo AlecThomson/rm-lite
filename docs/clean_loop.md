@@ -25,8 +25,18 @@ unchanged.
 | `noise_samples` | None    | The noise outside the mask is measured on at most this many channels, taken evenly. None uses them all.                                                                                                                                                          |
 | `clark`         | False   | Clark minor cycles: between regrowths components are subtracted within the mask only, and from the rest of the spectrum at the next regrowth. The components are those of the Hogbom loop, but divergence is checked at each regrowth instead of each iteration. |
 
-They are set on `RMCleanOptions`, `MinorLoopOptions` or `MinorLoopBatchOptions`.
+They are keyword arguments of `rm_lite.tools_1d.rmclean.run_rmclean_from_synth`
+and of `run_rmclean` and `run_rmclean_from_synth` in `rm_lite.tools_3d.rmclean`,
+and fields of `RMCleanOptions`, `MinorLoopOptions` and `MinorLoopBatchOptions`.
 `clark` only applies with the adaptive mask, to spectra with no NaN.
+
+```python
+from rm_lite.tools_3d.rmclean import run_rmclean_from_synth
+
+clean = run_rmclean_from_synth(synth, cycle_factor=0.1, noise_samples=256, clark=True)
+```
+
+Or on the minor loop directly:
 
 ```python
 from rm_lite.utils.clean import MinorLoopBatchOptions

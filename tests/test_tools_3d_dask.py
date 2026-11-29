@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 import rm_lite.tools_3d.rmclean as rmclean3d_mod
 import rm_lite.tools_3d.rmsynth as rmsynth3d_mod
+import rm_lite.utils.clean as clean_mod
 import zarr
 from astropy.io import fits
 from astropy.io.fits import Header
@@ -2090,3 +2091,50 @@ def test_rmsynth_3d_rejects_mismatched_stokes_chunking():
 
     with pytest.raises(ValueError, match="identical chunking"):
         rmsynth_3d(stokes_q, stokes_u, freq_arr_hz, d_phi_radm2=D_PHI_RADM2)
+
+
+@pytest.mark.filterwarnings("ignore: All channels masked")
+def test_run_rmclean_passes_the_loop_options_on(
+    synthetic_cube: SyntheticCube,
+    chunked: Callable[..., da.Array],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """cycle_factor, noise_samples and clark reach the minor loop of every block"""
+    seen: list[clean_mod.MinorLoopBatchOptions] = []
+    real = clean_mod.minor_loop_batch
+
+    def spy(
+        arrays: clean_mod.MinorLoopBatchArrays, options: clean_mod.MinorLoopBatchOptions
+    ) -> clean_mod.MinorLoopBatchResults:
+        seen.append(options)
+        result: clean_mod.MinorLoopBatchResults = real(arrays, options)
+        return result
+
+    monkeypatch.setattr(clean_mod, "minor_loop_batch", spy)
+    synth = rmsynth_3d(
+        chunked(synthetic_cube.stokes_q, 3, 4),
+        chunked(synthetic_cube.stokes_u, 3, 4),
+        synthetic_cube.freq_arr_hz,
+        d_phi_radm2=D_PHI_RADM2,
+    )
+    clean_results = run_rmclean(
+        synth.fdf_dirty_cube,
+        synth.rmsf_arr,
+        synth.phi_arr_radm2,
+        synth.phi_double_arr_radm2,
+        synth.fwhm_rmsf_radm2,
+        mask=MASK_THRESHOLD,
+        threshold=CLEAN_THRESHOLD,
+        fdf_noise=CLEAN_THRESHOLD,
+        cycle_factor=0.2,
+        noise_samples=64,
+        clark=True,
+    )
+    clean_results.model_fdf_cube.compute(scheduler="synchronous")
+    assert seen
+    for options in seen:
+        assert (options.cycle_factor, options.noise_samples, options.clark) == (
+            0.2,
+            64,
+            True,
+        )
