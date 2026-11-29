@@ -7,8 +7,10 @@ import inspect
 from typing import Any
 
 import pytest
+from rm_lite.tools_1d.rmclean import run_rmclean_from_synth as run_rmclean_from_synth_1d
 from rm_lite.tools_1d.rmsynth import run_rmsynth
 from rm_lite.tools_3d.rmclean import run_rmclean
+from rm_lite.tools_3d.rmclean import run_rmclean_from_synth as run_rmclean_from_synth_3d
 from rm_lite.tools_3d.rmsynth import rmsynth_3d
 from rm_lite.utils.clean import RMCleanOptions
 from rm_lite.utils.fitting import StokesIFitOptions
@@ -82,8 +84,38 @@ def param_defaults(func: Any) -> dict[str, Any]:
         pytest.param(
             run_rmclean,
             RMCleanOptions,
-            {"max_iter": "max_iter", "gain": "gain"},
+            {
+                "max_iter": "max_iter",
+                "gain": "gain",
+                "cycle_factor": "cycle_factor",
+                "noise_samples": "noise_samples",
+                "clark": "clark",
+            },
             id="run_rmclean-RMCleanOptions",
+        ),
+        pytest.param(
+            run_rmclean_from_synth_3d,
+            RMCleanOptions,
+            {
+                "max_iter": "max_iter",
+                "gain": "gain",
+                "cycle_factor": "cycle_factor",
+                "noise_samples": "noise_samples",
+                "clark": "clark",
+            },
+            id="run_rmclean_from_synth_3d-RMCleanOptions",
+        ),
+        pytest.param(
+            run_rmclean_from_synth_1d,
+            RMCleanOptions,
+            {
+                "max_iter": "max_iter",
+                "gain": "gain",
+                "cycle_factor": "cycle_factor",
+                "noise_samples": "noise_samples",
+                "clark": "clark",
+            },
+            id="run_rmclean_from_synth_1d-RMCleanOptions",
         ),
     ],
 )

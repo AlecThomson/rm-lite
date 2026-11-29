@@ -18,3 +18,9 @@ examples/rmsynth_3d_stokes_i.ipynb
 examples/rmclean_3d.ipynb
 examples/parallel_3d_dask.ipynb
 ```
+
+```{toctree}
+:maxdepth: 1
+:caption: Notes:
+clean_loop
+```

@@ -12,6 +12,7 @@ import pytest
 from numpy.typing import NDArray
 from rm_lite.tools_1d.rmclean import run_rmclean_from_synth
 from rm_lite.tools_1d.rmsynth import run_rmsynth
+from rm_lite.utils import clean as clean_mod
 from rm_lite.utils.fitting import power_law
 from rm_lite.utils.logging import logger
 from rm_lite.utils.synthesis import (
@@ -467,3 +468,35 @@ def test_phi_max_keeps_half_the_band_averaged_response() -> None:
     phi_max = np.sqrt(3.0) / get_fwhm_rmsf(lsq).d_lambda_sq_rms_m2
     response = float(np.mean(np.sinc(phi_max * spacings / np.pi)))
     assert 0.5 <= response <= 0.7
+
+
+def test_run_rmclean_from_synth_passes_the_loop_options_on(
+    racs_data: MockData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """cycle_factor, noise_samples and clark reach every minor loop"""
+    seen: list[clean_mod.MinorLoopBatchOptions] = []
+    real = clean_mod.minor_loop_batch
+
+    def spy(
+        arrays: clean_mod.MinorLoopBatchArrays, options: clean_mod.MinorLoopBatchOptions
+    ) -> clean_mod.MinorLoopBatchResults:
+        seen.append(options)
+        result: clean_mod.MinorLoopBatchResults = real(arrays, options)
+        return result
+
+    monkeypatch.setattr(clean_mod, "minor_loop_batch", spy)
+    synth = run_rmsynth(
+        freq_arr_hz=racs_data.freqs,
+        complex_pol_arr=racs_data.stokes_q + 1j * racs_data.stokes_u,
+        complex_pol_error=np.full(racs_data.stokes_q.shape, 1e-3 + 1e-3j),
+        stokes_i_arr=racs_data.stokes_i,
+        stokes_i_error_arr=np.full(racs_data.stokes_i.shape, 1e-3),
+    )
+    run_rmclean_from_synth(synth, cycle_factor=0.2, noise_samples=64, clark=False)
+    assert seen
+    for options in seen:
+        assert (options.cycle_factor, options.noise_samples, options.clark) == (
+            0.2,
+            64,
+            False,
+        )
