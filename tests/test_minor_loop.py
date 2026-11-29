@@ -557,7 +557,7 @@ def looped(
                     stall_iters=options.stall_iters,
                     cycle_factor=options.cycle_factor,
                     noise_samples=options.noise_samples,
-                    minor_cycle_margin=options.minor_cycle_margin,
+                    clark=options.clark,
                 ),
             )
             for spec in range(n_spectra)
@@ -628,15 +628,13 @@ def test_batch_passes_the_cycle_factor_on() -> None:
         noise=noise,
         cycle_factor=0.1,
         noise_samples=32,
-        minor_cycle_margin=4,
+        clark=True,
     )
     with quiet_logs():
         batch = minor_loop_batch(arrays, options)
         default = minor_loop_batch(
             arrays,
-            replace(
-                options, cycle_factor=0.8, noise_samples=None, minor_cycle_margin=None
-            ),
+            replace(options, cycle_factor=0.8, noise_samples=None, clark=False),
         )
     assert_batch_matches(batch, looped(arrays, options))
     assert not np.array_equal(batch.model_fdf_arr, default.model_fdf_arr)
@@ -861,28 +859,27 @@ def assert_same_components(clark: MinorLoopResults, hogbom: MinorLoopResults) ->
 
 @pytest.mark.parametrize("source", ["noise", "point", "pair", "extended"])
 @pytest.mark.parametrize("cycle_factor", [0.8, 0.3])
-@pytest.mark.parametrize("margin", [0, 4, 16])
 def test_clark_minor_cycles_choose_the_hogbom_components(
-    source: Source, cycle_factor: float, margin: int
+    source: Source, cycle_factor: float
 ) -> None:
-    """Subtracting over the mask's window between regrowths, and from the rest
-    at each regrowth, cleans as subtracting everywhere each iteration does"""
+    """Subtracting within the mask between regrowths, and elsewhere at each
+    regrowth, cleans as subtracting everywhere each iteration does"""
     arrays, options = options_for(
         simulated_arrays(source), "adaptive", NOISE, cycle_factor=cycle_factor
     )
     with quiet_logs():
         hogbom = minor_loop(arrays, options)
-        clark = minor_loop(arrays, replace(options, minor_cycle_margin=margin))
+        clark = minor_loop(arrays, replace(options, clark=True))
     assert_same_components(clark, hogbom)
 
 
 @pytest.mark.parametrize("mask_mode", ["threshold", "fixed"])
 def test_clark_minor_cycles_need_the_adaptive_mask(mask_mode: MaskMode) -> None:
-    """Without the adaptive mask the margin changes nothing"""
+    """Without the adaptive mask Clark minor cycles change nothing"""
     arrays, options = options_for(simulated_arrays("pair"), mask_mode, NOISE)
     with quiet_logs():
         hogbom = minor_loop(arrays, options)
-        clark = minor_loop(arrays, replace(options, minor_cycle_margin=8))
+        clark = minor_loop(arrays, replace(options, clark=True))
     assert_same_clean(clark, hogbom)
 
 
@@ -890,7 +887,7 @@ def test_clark_minor_cycles_leave_a_blank_spectrum_to_hogbom() -> None:
     arrays, options = options_for(blank_arrays(), "adaptive", NOISE)
     with quiet_logs():
         hogbom = minor_loop(arrays, options)
-        clark = minor_loop(arrays, replace(options, minor_cycle_margin=8))
+        clark = minor_loop(arrays, replace(options, clark=True))
     assert_same_clean(clark, hogbom)
 
 
@@ -899,7 +896,7 @@ def test_clark_minor_cycles_stop_a_diverging_clean() -> None:
     the lowest peak, as for Hogbom"""
     arrays, options = diverging("adaptive")
     with quiet_logs():
-        clark = minor_loop(arrays, replace(options, minor_cycle_margin=8))
+        clark = minor_loop(arrays, replace(options, clark=True))
         hogbom = minor_loop(arrays, options)
     assert clark.iter_count < options.max_iter
     assert np.isfinite(clark.model_fdf_spectrum).all()
@@ -933,11 +930,56 @@ def test_noise_samples_and_clark_change_little_on_fdfs() -> None:
     arrays, options = options_for(simulated_arrays("pair"), "adaptive", NOISE)
     with quiet_logs():
         full = minor_loop(arrays, options)
-        fast = minor_loop(
-            arrays, replace(options, noise_samples=64, minor_cycle_margin=8)
-        )
+        fast = minor_loop(arrays, replace(options, noise_samples=64, clark=True))
     np.testing.assert_allclose(
         np.abs(fast.model_fdf_spectrum).sum(),
         np.abs(full.model_fdf_spectrum).sum(),
         rtol=0.01,
     )
+
+
+def test_rmclean_options_reach_the_minor_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """cycle_factor, noise_samples and clark pass from RMCleanOptions to every
+    minor loop"""
+    seen: list[MinorLoopBatchOptions] = []
+    real = clean.minor_loop_batch
+
+    def spy(
+        arrays: MinorLoopBatchArrays, options: MinorLoopBatchOptions
+    ) -> MinorLoopBatchResults:
+        seen.append(options)
+        result: MinorLoopBatchResults = real(arrays, options)
+        return result
+
+    monkeypatch.setattr(clean, "minor_loop_batch", spy)
+    sim = simulate_fdf(
+        FDFSpec((Component("delta", 0.0, 0.0, 1.0),)),
+        np.linspace(800e6, 1088e6, 288),
+        rng=np.random.default_rng(0),
+        sigma=NOISE,
+    )
+    with quiet_logs():
+        minor_cycle(
+            RMSynthArrays(
+                dirty_fdf_arr=sim.dirty_fdf,
+                phi_arr_radm2=sim.phi_arr_radm2,
+                phi_double_arr_radm2=sim.phi_double_arr_radm2,
+                rmsf_arr=sim.rmsf_arr,
+                fwhm_rmsf_arr=np.array(sim.fwhm),
+            ),
+            RMCleanOptions(
+                mask=5 * sim.fdf_noise,
+                threshold=sim.fdf_noise,
+                fdf_noise=sim.fdf_noise,
+                cycle_factor=0.2,
+                noise_samples=64,
+                clark=True,
+            ),
+        )
+    assert seen
+    for options in seen:
+        assert (options.cycle_factor, options.noise_samples, options.clark) == (
+            0.2,
+            64,
+            True,
+        )

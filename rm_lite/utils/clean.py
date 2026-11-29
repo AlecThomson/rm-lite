@@ -159,6 +159,12 @@ class RMCleanOptions:
     fdf_noise: float | NDArray[np.float64] | None = None
     """Theoretical FDF noise; enables the adaptive off-source auto-mask when set.
     A scalar, or a per-pixel map shaped like the FDF's spatial axes."""
+    cycle_factor: float = 0.8
+    """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
+    noise_samples: int | None = None
+    """Most off-source channels for the adaptive mask's noise estimate; None for all"""
+    clark: bool = False
+    """Clark minor cycles: subtract within the adaptive mask, elsewhere at each regrowth"""
 
     def __post_init__(self) -> None:
         if self.max_iter < 1:
@@ -206,16 +212,11 @@ class MinorLoopOptions:
     stall_iters: int = 300
     """Iterations without progress before the adaptive mask adds the global peak"""
     cycle_factor: float = 0.8
-    """The adaptive mask regrows each time the peak falls to this fraction of
-    its value at the last regrowth. Lower regrows less often, which is faster."""
+    """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
     noise_samples: int | None = None
-    """Most off-source channels the adaptive mask's noise estimate uses, taken
-    evenly. None uses them all."""
-    minor_cycle_margin: int | None = None
-    """With the adaptive mask, subtract each component only over the mask grown
-    by this many channels, and from the rest of the spectrum at each regrowth
-    (Clark minor cycles). Faster on long spectra; the divergence check then
-    runs at each regrowth. None subtracts over the whole spectrum each iteration."""
+    """Most off-source channels for the adaptive mask's noise estimate; None for all"""
+    clark: bool = False
+    """Clark minor cycles: subtract within the adaptive mask, elsewhere at each regrowth"""
 
 
 class MinorLoopBatchArrays(NamedTuple):
@@ -252,16 +253,11 @@ class MinorLoopBatchOptions:
     stall_iters: int = 300
     """Iterations without progress before the adaptive mask adds the global peak"""
     cycle_factor: float = 0.8
-    """The adaptive mask regrows each time the peak falls to this fraction of
-    its value at the last regrowth. Lower regrows less often, which is faster."""
+    """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
     noise_samples: int | None = None
-    """Most off-source channels the adaptive mask's noise estimate uses, taken
-    evenly. None uses them all."""
-    minor_cycle_margin: int | None = None
-    """With the adaptive mask, subtract each component only over the mask grown
-    by this many channels, and from the rest of the spectrum at each regrowth
-    (Clark minor cycles). Faster on long spectra; the divergence check then
-    runs at each regrowth. None subtracts over the whole spectrum each iteration."""
+    """Most off-source channels for the adaptive mask's noise estimate; None for all"""
+    clark: bool = False
+    """Clark minor cycles: subtract within the adaptive mask, elsewhere at each regrowth"""
     parallel: bool = False
     """Clean the spectra on numba's threads, for a caller that is not already
     parallel. Inside dask tasks leave it off: dask's threads over blocks are
@@ -361,11 +357,11 @@ class HogbomOptions(NamedTuple):
     stall_iters: int
     """Iterations without progress before the adaptive mask seeds the global peak"""
     cycle_factor: float
-    """Fraction of the peak at the last regrowth at which the adaptive mask regrows"""
+    """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
     noise_samples: int
-    """Most off-source channels for the adaptive mask's noise, 0 for all"""
-    minor_cycle_margin: int
-    """Clark minor cycles over the mask grown by this many channels, -1 for none"""
+    """Most off-source channels for the adaptive mask's noise estimate; 0 for all"""
+    clark: bool
+    """Clark minor cycles"""
     start_iter: int
     """Starting iteration"""
     max_iter: int
@@ -386,11 +382,11 @@ class _HogbomSettings(NamedTuple):
     stall_iters: int
     """Iterations without progress before the adaptive mask seeds the global peak"""
     cycle_factor: float
-    """Fraction of the peak at the last regrowth at which the adaptive mask regrows"""
+    """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
     noise_samples: int
-    """Most off-source channels for the adaptive mask's noise, 0 for all"""
-    minor_cycle_margin: int
-    """Clark minor cycles over the mask grown by this many channels, -1 for none"""
+    """Most off-source channels for the adaptive mask's noise estimate; 0 for all"""
+    clark: bool
+    """Clark minor cycles"""
     max_iter: int
     """Maximum number of iterations"""
     divergence_fraction: float
@@ -581,7 +577,7 @@ def offsource_rms(
     Args:
         resid (NDArray[np.complexfloating]): Residual.
         mask (NDArray[np.bool_]): Current clean region.
-        max_samples (int): Most channels to use, taken evenly; 0 uses them all.
+        max_samples (int): Most channels to use, taken evenly; 0 for all.
 
     Returns:
         float: RMS of the real and imaginary parts pooled, or 0.0 with fewer
@@ -791,13 +787,11 @@ def clark_minor_loop(
     options: HogbomOptions,
     stop_iter: int,
 ) -> _LoopResults:
-    """`hogbom_minor_loop` for the adaptive mask with Clark minor cycles.
+    """`hogbom_minor_loop` with Clark minor cycles, for the adaptive mask.
 
-    Between regrowths each component is subtracted only over the mask grown by
-    `options.minor_cycle_margin` channels; the components are subtracted from the
-    rest of the spectrum at the next regrowth, before the mask grows or reseeds.
-    The components chosen are those of `hogbom_minor_loop`, except that the
-    divergence check runs at each regrowth rather than each iteration.
+    Between regrowths components are subtracted within the mask only, and from
+    the rest of the spectrum at the next regrowth. The components are Hogbom's;
+    divergence is checked at each regrowth instead of each iteration.
 
     Args:
         spectrum (_HogbomSpectrum): The spectrum, cleaned in place. Finite.
@@ -853,21 +847,15 @@ def clark_minor_loop(
             )
             continue
 
-        # The window: the mask grown by the margin
-        in_window[:] = False
-        for chan in range(n_chan):
-            if mask[chan]:
-                low = max(0, chan - options.minor_cycle_margin)
-                high = min(n_chan, chan + options.minor_cycle_margin + 1)
-                in_window[low:high] = True
+        # The mask is fixed until the next regrowth
+        in_window[:] = mask
         n_window = 0
         for chan in range(n_chan):
             if in_window[chan]:
                 window[n_window] = chan
                 n_window += 1
 
-        # Minor cycle, until the peak falls to cycle_factor of the last
-        # regrowth's, stalls, or reaches the stopping threshold
+        # Minor cycle
         n_touched = 0
         regrow, stalled = False, False
         while iter_count < stop_iter:
@@ -881,8 +869,7 @@ def clark_minor_loop(
             peak = np.sqrt(peak_sq)
             if peak_index < 0 or peak < options.stopping_threshold:
                 break
-            # A peak rising past the divergence limit ends the cycle, so that
-            # the major cycle checks the whole spectrum
+            # Diverging: let the major cycle check the whole spectrum
             if peak - best_peak > options.divergence_fraction * best_peak:
                 break
             component = options.gain * resid[peak_index]
@@ -902,7 +889,7 @@ def clark_minor_loop(
                 regrow = True
                 break
 
-        # Major cycle: the rest of the spectrum, then the mask
+        # Major cycle: subtract from the rest, then regrow
         for t in range(n_touched):
             index = touched[t]
             start = (spectrum.max_rmsf_index - index) % n_rmsf
@@ -951,10 +938,9 @@ def minor_loop_spectrum(
     else:
         mask = spectrum.mask_original.copy()
     mask_start = mask.copy()
-    # Clark minor cycles need the adaptive mask, and a finite spectrum: a NaN
-    # spreads to every channel, which only the per-iteration loop follows
+    # A NaN spreads to every channel, which only Hogbom follows
     clark = (
-        options.minor_cycle_margin >= 0
+        options.clark
         and options.update_mask
         and options.adaptive
         and bool(np.isfinite(spectrum.resid).all())
@@ -1023,7 +1009,7 @@ def _minor_loop_spectra(
                 stall_iters=settings.stall_iters,
                 cycle_factor=settings.cycle_factor,
                 noise_samples=settings.noise_samples,
-                minor_cycle_margin=settings.minor_cycle_margin,
+                clark=settings.clark,
                 start_iter=batch.start_iter[spec],
                 max_iter=settings.max_iter,
                 divergence_fraction=settings.divergence_fraction,
@@ -1187,9 +1173,7 @@ def minor_loop_batch(
         stall_iters=minor_loop_options.stall_iters,
         cycle_factor=minor_loop_options.cycle_factor,
         noise_samples=minor_loop_options.noise_samples or 0,
-        minor_cycle_margin=-1
-        if minor_loop_options.minor_cycle_margin is None
-        else minor_loop_options.minor_cycle_margin,
+        clark=minor_loop_options.clark,
         max_iter=minor_loop_options.max_iter,
         divergence_fraction=CleanProgress.divergence_fraction,
     )
@@ -1735,6 +1719,9 @@ def minor_cycle_batch(
         mask_threshold=clean_options.mask,
         stopping_threshold=clean_options.threshold,
         noise=clean_options.fdf_noise,
+        cycle_factor=clean_options.cycle_factor,
+        noise_samples=clean_options.noise_samples,
+        clark=clean_options.clark,
     )
     logger.info("Starting initial minor loop...")
     initial = minor_loop_batch(minor_loop_arrays, minor_loop_options)
