@@ -2128,7 +2128,7 @@ def test_run_rmclean_passes_the_loop_options_on(
         fdf_noise=CLEAN_THRESHOLD,
         cycle_factor=0.2,
         noise_samples=64,
-        clark=True,
+        clark=False,
     )
     clean_results.model_fdf_cube.compute(scheduler="synchronous")
     assert seen
@@ -2136,5 +2136,5 @@ def test_run_rmclean_passes_the_loop_options_on(
         assert (options.cycle_factor, options.noise_samples, options.clark) == (
             0.2,
             64,
-            True,
+            False,
         )

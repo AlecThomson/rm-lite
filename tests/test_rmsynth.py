@@ -492,11 +492,11 @@ def test_run_rmclean_from_synth_passes_the_loop_options_on(
         stokes_i_arr=racs_data.stokes_i,
         stokes_i_error_arr=np.full(racs_data.stokes_i.shape, 1e-3),
     )
-    run_rmclean_from_synth(synth, cycle_factor=0.2, noise_samples=64, clark=True)
+    run_rmclean_from_synth(synth, cycle_factor=0.2, noise_samples=64, clark=False)
     assert seen
     for options in seen:
         assert (options.cycle_factor, options.noise_samples, options.clark) == (
             0.2,
             64,
-            True,
+            False,
         )

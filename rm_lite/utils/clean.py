@@ -159,11 +159,11 @@ class RMCleanOptions:
     fdf_noise: float | NDArray[np.float64] | None = None
     """Theoretical FDF noise; enables the adaptive off-source auto-mask when set.
     A scalar, or a per-pixel map shaped like the FDF's spatial axes."""
-    cycle_factor: float = 0.8
+    cycle_factor: float = 0.1
     """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
-    noise_samples: int | None = None
+    noise_samples: int | None = 256
     """Most off-source channels for the adaptive mask's noise estimate; None for all"""
-    clark: bool = False
+    clark: bool = True
     """Clark minor cycles: subtract within the adaptive mask, elsewhere at each regrowth"""
 
     def __post_init__(self) -> None:
@@ -211,11 +211,11 @@ class MinorLoopOptions:
     (fixed mask, legacy behaviour)."""
     stall_iters: int = 300
     """Iterations without progress before the adaptive mask adds the global peak"""
-    cycle_factor: float = 0.8
+    cycle_factor: float = 0.1
     """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
-    noise_samples: int | None = None
+    noise_samples: int | None = 256
     """Most off-source channels for the adaptive mask's noise estimate; None for all"""
-    clark: bool = False
+    clark: bool = True
     """Clark minor cycles: subtract within the adaptive mask, elsewhere at each regrowth"""
 
 
@@ -252,11 +252,11 @@ class MinorLoopBatchOptions:
     """FDF noise for the adaptive off-source auto-mask; None keeps the mask fixed"""
     stall_iters: int = 300
     """Iterations without progress before the adaptive mask adds the global peak"""
-    cycle_factor: float = 0.8
+    cycle_factor: float = 0.1
     """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
-    noise_samples: int | None = None
+    noise_samples: int | None = 256
     """Most off-source channels for the adaptive mask's noise estimate; None for all"""
-    clark: bool = False
+    clark: bool = True
     """Clark minor cycles: subtract within the adaptive mask, elsewhere at each regrowth"""
     parallel: bool = False
     """Clean the spectra on numba's threads, for a caller that is not already

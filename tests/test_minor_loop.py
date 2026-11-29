@@ -69,11 +69,13 @@ def python_seed_mask(
 
 
 def python_offsource_rms(
-    resid: NDArray[np.complexfloating], mask: NDArray[np.bool_]
+    resid: NDArray[np.complexfloating], mask: NDArray[np.bool_], max_samples: int = 0
 ) -> float:
     off = resid[~mask]
     if off.size < 8:
         return 0.0
+    if 0 < max_samples < off.size:
+        off = off[:: -(-off.size // max_samples)]
     pooled = np.concatenate([off.real, off.imag])
     return float(1.4826 * np.median(np.abs(pooled - np.median(pooled))))
 
@@ -128,7 +130,11 @@ def python_minor_loop(
         stalled = iter_count - last_recompute_iter >= options.stall_iters
         if peak < options.cycle_factor * last_recompute_peak or stalled:
             noise = options.noise
-            ratio = python_offsource_rms(resid, mask) / noise if noise > 0 else 1.0
+            ratio = (
+                python_offsource_rms(resid, mask, options.noise_samples or 0) / noise
+                if noise > 0
+                else 1.0
+            )
             threshold = options.mask_threshold * max(1.0, ratio)
             last_recompute_peak, last_recompute_iter = peak, iter_count
             above = (np.abs(resid) > threshold) & mask_original
@@ -213,6 +219,7 @@ def options_for(
         stopping_threshold=noise,
         update_mask=mask_mode != "fixed",
         noise=noise if mask_mode == "adaptive" else None,
+        clark=False,
     )
     return arrays, dataclasses.replace(options, **kwargs)
 
@@ -239,16 +246,16 @@ def test_compiled_loop_matches_python(
         {"max_iter": 40},
         {"stall_iters": 5},
         {"start_iter": 123},
+        {"cycle_factor": 0.8},
         {"cycle_factor": 0.3},
-        {"cycle_factor": 0.1},
     ],
     ids=[
         "max_iter=7",
         "max_iter=40",
         "stall_iters=5",
         "start_iter=123",
+        "cycle_factor=0.8",
         "cycle_factor=0.3",
-        "cycle_factor=0.1",
     ],
 )
 def test_compiled_loop_matches_python_when_cut_short(
@@ -830,6 +837,9 @@ def test_rmclean_matches_main(mode: Literal["adaptive", "fixed"]) -> None:
                 mask=5 * noise,
                 threshold=3 * noise,
                 fdf_noise=noise if mode == "adaptive" else None,
+                cycle_factor=0.8,
+                noise_samples=None,
+                clark=False,
             ),
         )
     np.testing.assert_array_equal(
@@ -929,7 +939,7 @@ def test_noise_samples_and_clark_change_little_on_fdfs() -> None:
     to the same components as the full noise estimate"""
     arrays, options = options_for(simulated_arrays("pair"), "adaptive", NOISE)
     with quiet_logs():
-        full = minor_loop(arrays, options)
+        full = minor_loop(arrays, replace(options, noise_samples=None))
         fast = minor_loop(arrays, replace(options, noise_samples=64, clark=True))
     np.testing.assert_allclose(
         np.abs(fast.model_fdf_spectrum).sum(),
@@ -973,7 +983,7 @@ def test_rmclean_options_reach_the_minor_loop(monkeypatch: pytest.MonkeyPatch) -
                 fdf_noise=sim.fdf_noise,
                 cycle_factor=0.2,
                 noise_samples=64,
-                clark=True,
+                clark=False,
             ),
         )
     assert seen
@@ -981,5 +991,5 @@ def test_rmclean_options_reach_the_minor_loop(monkeypatch: pytest.MonkeyPatch) -
         assert (options.cycle_factor, options.noise_samples, options.clark) == (
             0.2,
             64,
-            True,
+            False,
         )
