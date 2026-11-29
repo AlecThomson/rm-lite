@@ -205,6 +205,9 @@ class MinorLoopOptions:
     (fixed mask, legacy behaviour)."""
     stall_iters: int = 300
     """Iterations without progress before the adaptive mask adds the global peak"""
+    cycle_factor: float = 0.8
+    """The adaptive mask regrows each time the peak falls to this fraction of
+    its value at the last regrowth. Lower regrows less often, which is faster."""
 
 
 class MinorLoopBatchArrays(NamedTuple):
@@ -240,6 +243,9 @@ class MinorLoopBatchOptions:
     """FDF noise for the adaptive off-source auto-mask; None keeps the mask fixed"""
     stall_iters: int = 300
     """Iterations without progress before the adaptive mask adds the global peak"""
+    cycle_factor: float = 0.8
+    """The adaptive mask regrows each time the peak falls to this fraction of
+    its value at the last regrowth. Lower regrows less often, which is faster."""
     parallel: bool = False
     """Clean the spectra on numba's threads, for a caller that is not already
     parallel. Inside dask tasks leave it off: dask's threads over blocks are
@@ -338,6 +344,8 @@ class HogbomOptions(NamedTuple):
     """FDF noise for the adaptive mask"""
     stall_iters: int
     """Iterations without progress before the adaptive mask seeds the global peak"""
+    cycle_factor: float
+    """Fraction of the peak at the last regrowth at which the adaptive mask regrows"""
     start_iter: int
     """Starting iteration"""
     max_iter: int
@@ -357,6 +365,8 @@ class _HogbomSettings(NamedTuple):
     """Grow the mask from a seed against the off-source noise"""
     stall_iters: int
     """Iterations without progress before the adaptive mask seeds the global peak"""
+    cycle_factor: float
+    """Fraction of the peak at the last regrowth at which the adaptive mask regrows"""
     max_iter: int
     """Maximum number of iterations"""
     divergence_fraction: float
@@ -720,10 +730,12 @@ def hogbom_minor_loop(
             True,
             threshold_mask_update,
         )
-        # Each time the peak falls to 0.8 of its last value, or stalls, regrow
+        # Each time the peak falls to cycle_factor of its last value, or stalls, regrow
         # the adaptive mask
         stalled = iter_count - last_recompute_iter >= options.stall_iters
-        if adaptive_mask_update and (peak < 0.8 * last_recompute_peak or stalled):
+        if adaptive_mask_update and (
+            peak < options.cycle_factor * last_recompute_peak or stalled
+        ):
             _grow_adaptive_mask(spectrum, mask, options)
             # A stalled peak is held up by the sidelobes of a brighter source
             # the growth cannot reach across a null, so seed that one too. A
@@ -823,6 +835,7 @@ def _minor_loop_spectra(
                 adaptive=settings.adaptive,
                 noise=batch.noise[spec],
                 stall_iters=settings.stall_iters,
+                cycle_factor=settings.cycle_factor,
                 start_iter=batch.start_iter[spec],
                 max_iter=settings.max_iter,
                 divergence_fraction=settings.divergence_fraction,
@@ -984,6 +997,7 @@ def minor_loop_batch(
         update_mask=minor_loop_options.update_mask,
         adaptive=noise is not None,
         stall_iters=minor_loop_options.stall_iters,
+        cycle_factor=minor_loop_options.cycle_factor,
         max_iter=minor_loop_options.max_iter,
         divergence_fraction=CleanProgress.divergence_fraction,
     )

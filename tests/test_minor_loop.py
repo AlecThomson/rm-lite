@@ -126,7 +126,7 @@ def python_minor_loop(
             mask = (np.abs(resid) > options.mask_threshold) & mask_original
             continue
         stalled = iter_count - last_recompute_iter >= options.stall_iters
-        if peak < 0.8 * last_recompute_peak or stalled:
+        if peak < options.cycle_factor * last_recompute_peak or stalled:
             noise = options.noise
             ratio = python_offsource_rms(resid, mask) / noise if noise > 0 else 1.0
             threshold = options.mask_threshold * max(1.0, ratio)
@@ -234,13 +234,28 @@ def test_compiled_loop_matches_python(
 @pytest.mark.parametrize("mask_mode", ["adaptive", "threshold", "fixed"])
 @pytest.mark.parametrize(
     "overrides",
-    [{"max_iter": 7}, {"max_iter": 40}, {"stall_iters": 5}, {"start_iter": 123}],
-    ids=["max_iter=7", "max_iter=40", "stall_iters=5", "start_iter=123"],
+    [
+        {"max_iter": 7},
+        {"max_iter": 40},
+        {"stall_iters": 5},
+        {"start_iter": 123},
+        {"cycle_factor": 0.3},
+        {"cycle_factor": 0.1},
+    ],
+    ids=[
+        "max_iter=7",
+        "max_iter=40",
+        "stall_iters=5",
+        "start_iter=123",
+        "cycle_factor=0.3",
+        "cycle_factor=0.1",
+    ],
 )
 def test_compiled_loop_matches_python_when_cut_short(
-    mask_mode: MaskMode, overrides: dict[str, int]
+    mask_mode: MaskMode, overrides: dict[str, float]
 ) -> None:
-    """Running out of iterations, stalling, and starting part way through"""
+    """Running out of iterations, stalling, starting part way through, and
+    regrowing the mask less often"""
     arrays, options = options_for(
         simulated_arrays("pair"), mask_mode, NOISE, **overrides
     )
@@ -540,6 +555,7 @@ def looped(
                     update_mask=options.update_mask,
                     noise=None if options.noise is None else float(noise[spec]),
                     stall_iters=options.stall_iters,
+                    cycle_factor=options.cycle_factor,
                 ),
             )
             for spec in range(n_spectra)
@@ -596,6 +612,25 @@ def test_batch_matches_looped_minor_loop(
     assert_batch_matches(batch, looped(arrays, options))
     # delay_spectra cycles through amplitudes 0, 30, 300 and 3000
     assert (batch.iter_count_arr[np.arange(12) % 4 != 0] > 0).all()
+
+
+def test_batch_passes_the_cycle_factor_on() -> None:
+    """A lower cycle factor regrows the adaptive mask less often, in the batch
+    as in each spectrum alone"""
+    arrays, noise = delay_spectra(8, 64)
+    options = MinorLoopBatchOptions(
+        max_iter=20_000,
+        gain=0.1,
+        mask_threshold=5 * noise,
+        stopping_threshold=3 * noise,
+        noise=noise,
+        cycle_factor=0.1,
+    )
+    with quiet_logs():
+        batch = minor_loop_batch(arrays, options)
+        default = minor_loop_batch(arrays, replace(options, cycle_factor=0.8))
+    assert_batch_matches(batch, looped(arrays, options))
+    assert not np.array_equal(batch.model_fdf_arr, default.model_fdf_arr)
 
 
 def test_batch_takes_scalars_and_mixed_per_spectrum_options() -> None:
