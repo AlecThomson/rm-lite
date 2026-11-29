@@ -53,12 +53,30 @@ options = MinorLoopBatchOptions(
 )
 ```
 
+## The simulated FDFs
+
+The numbers below come from FDFs simulated with
+`rm_lite.utils.simulate.simulate_fdf`: 288 channels from 800 to 1088 MHz, with
+noise added in each channel. The RMSF FWHM is 59 rad/m^2. Each FDF holds one of
+four kinds of source:
+
+- Thin: one Faraday-thin component.
+- Pair: two thin components 2.5 RMSF FWHM apart, the second at 0.6 of the
+  first's amplitude. The RMSF of the brighter one passes through a null between
+  them, so the adaptive mask cannot grow from one to the other. The loop finds
+  the fainter one only when it starts a new region, which is where how often the
+  mask regrows matters.
+- Thick: nine thin components of equal amplitude, spread evenly over 2 RMSF
+  FWHM.
+- Noise only: no source.
+
+The sources are 57 to 1700 times the FDF noise. CLEAN uses gain 0.1, with the
+mask at 5 and the stopping threshold at 1 times the FDF noise.
+
 ## Speed
 
-We cleaned 2000 simulated FDFs (288 channels from 800 to 1088 MHz; thin, pair,
-thick and noise-only sources from 10 to 300 times the FDF noise; gain 0.1, mask
-at 5 and stopping at 1 times the noise) on 4 threads, for three Faraday depth
-ranges:
+We cleaned 2000 of these FDFs, equal numbers of each kind, on 4 threads, for
+three Faraday depth ranges:
 
 | Options                                 | ±40 FWHM (801 samples) | ±200 FWHM (4001 samples) | ±400 FWHM (8001 samples) |
 | --------------------------------------- | ---------------------- | ------------------------ | ------------------------ |
@@ -78,20 +96,22 @@ because the noise measurement dominates. Once the mask regrows less often and
 its noise is cheap to measure, the subtraction over the whole spectrum is what
 is left, and `clark` cuts it.
 
-## Accuracy on FDFs
+## Accuracy
 
-On 300 simulated FDFs of 288 channels (one Faraday-thin source, a pair with the
-fainter one behind an RMSF null, a Faraday-thick source, or noise only; gain
-0.1, mask at 5 and stopping at 1 times the noise), the error in the recovered
-flux of the main component, as a median and a maximum over the FDFs, in units of
-the noise:
+We cleaned 400 of these FDFs, 100 of each kind, and measured the flux of each
+thin component (within half an RMSF FWHM of it) against its true amplitude. The
+table gives the error, as a median and a maximum over the FDFs, in units of the
+FDF noise. For noise-only FDFs it gives the total flux cleaned.
 
-| Options                                          | Thin source | Pair       | Noise only (flux cleaned) |
-| ------------------------------------------------ | ----------- | ---------- | ------------------------- |
-| defaults                                         | 0.82, 1.06  | 1.58, 28.8 | 0                         |
-| `cycle_factor=0.5`                               | 0.82, 1.06  | 5.26, 40.4 | 0                         |
-| `cycle_factor=0.3`, `noise_samples=256`, `clark` | 0.82, 1.06  | 0.84, 12.3 | 0                         |
-| `cycle_factor=0.1`, `noise_samples=256`, `clark` | 0.82, 1.06  | 0.73, 4.0  | 0                         |
+| Options                                          | Thin source | Pair, brighter | Pair, fainter | Noise only |
+| ------------------------------------------------ | ----------- | -------------- | ------------- | ---------- |
+| defaults                                         | 1.5, 13     | 30, 143        | 8.8, 79       | 0          |
+| `cycle_factor=0.5`, `noise_samples=256`, `clark` | 1.6, 19     | 43, 209        | 4.0, 34       | 0          |
+| `cycle_factor=0.3`, `noise_samples=256`, `clark` | 1.5, 7.1    | 5.1, 20        | 2.8, 42       | 0          |
+| `cycle_factor=0.1`, `noise_samples=256`, `clark` | 1.5, 11     | 2.6, 29        | 3.0, 39       | 0          |
 
-Thin sources and noise are unchanged. The fainter source of a pair is recovered
-better with `cycle_factor` at 0.3 or below, and worse at 0.5.
+For single thin sources the median error is the same with every setting, and no
+setting cleans any flux from noise. Both sources of a pair are recovered more
+accurately with `cycle_factor` at 0.3 or below. At 0.5 the brighter one is
+recovered less accurately. The flux of thick sources is the same with every
+setting, to within 1%.
