@@ -500,3 +500,25 @@ def test_run_rmclean_from_synth_passes_the_loop_options_on(
             64,
             False,
         )
+
+
+@pytest.mark.parametrize("rm_radm2", [0.0, 0.5, 1.0, 2.0])
+def test_run_rmsynth_fits_small_rotation_measures(rm_radm2: float) -> None:
+    # The peak sample is phi = 0 (stored as ~1e-12) for all but the last
+    freq_hz = np.arange(706e6, 1728e6, 4e6)
+    lam_sq_m2 = (299792458 / freq_hz) ** 2
+    lam_sq_0_m2 = float(np.mean(lam_sq_m2))
+    complex_pol = 0.1 * np.exp(
+        2j * (np.deg2rad(30) + rm_radm2 * (lam_sq_m2 - lam_sq_0_m2))
+    )
+    result = run_rmsynth(
+        freq_hz,
+        complex_pol,
+        np.full(freq_hz.size, 0.001 * (1 + 1j)),
+        phi_max_radm2=1000.0,
+        lam_sq_0_m2=lam_sq_0_m2,
+        ignore_stokes_i=True,
+    )
+    params = result.fdf_parameters
+    assert params["peak_rm_fit"][0] == pytest.approx(rm_radm2, abs=0.01)
+    assert params["peak_pa_fit_deg"][0] == pytest.approx(30.0, abs=0.1)
