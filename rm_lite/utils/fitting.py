@@ -229,16 +229,20 @@ def fit_fdf(
     if mask.sum() > 1:
         # pcov is discarded, so a "covariance could not be estimated" warning on a
         # near-flat (depolarised) peak is irrelevant here; the params still fit.
+        # Fit the offset from the peak sample: curve_fit's derivative steps scale
+        # with each parameter, so a mean starting near zero (the phi = 0 sample
+        # is ~1e-12) would never move.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", optimize.OptimizeWarning)
             popt, _ = optimize.curve_fit(
                 gaussian,
-                phi_arr_radm2[mask],
+                phi_arr_radm2[mask] - mean_guess,
                 fdf_to_fit_arr[mask],
-                p0=[amplitude_guess, mean_guess, stddev_guess],
+                p0=[amplitude_guess, 0.0, stddev_guess],
             )
         logger.debug(f"Fit results: {popt}")
-        amplitude_fit, mean_fit, stddev_fit = popt
+        amplitude_fit, offset_fit, stddev_fit = popt
+        mean_fit = mean_guess + offset_fit
     else:
         msg = "Can't fit single data point - just returning peak"
         logger.warning(msg)
