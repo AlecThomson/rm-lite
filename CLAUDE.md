@@ -30,7 +30,7 @@ difference the first time a manual-stage hook is added.
 
 ## Docs
 
-`docs/` uses sphinx-autoapi + nbsphinx. When a public function/param in
+`docs/` uses sphinx-autoapi + myst-nb. When a public function/param in
 `rm_lite/` changes shape, update its docstring in the same change. Only touch
 the example notebooks when they would otherwise be wrong or broken, not for
 every code change.
