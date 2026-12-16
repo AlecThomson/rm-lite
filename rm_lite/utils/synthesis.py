@@ -1865,7 +1865,6 @@ def rmsynth_nufft(
     phi_arr_radm2: NDArray[np.float64],
     weight_arr: NDArray[np.float64],
     lam_sq_0_m2: float,
-    eps: float = 1e-6,
     nthreads: int = 0,
 ) -> NDArray[np.complexfloating]:
     """Run RM-synthesis on a cube of Stokes Q and U data using the NUFFT method.
@@ -1878,8 +1877,6 @@ def rmsynth_nufft(
             shared by every pixel, or 3D (matching complex_pol_arr's shape)
             if weights vary spectrally per pixel.
         lam_sq_0_m2 (Optional[float], optional): Reference wavelength^2 in m^2. Defaults to None.
-        eps (float, optional): NUFFT tolerance, met as closely as the data's
-            precision allows. Defaults to 1e-6.
         nthreads (int, optional): finufft OpenMP threads. 0 uses finufft's default
             (all cores). Set to 1 when parallelising across chunks with dask, to
             avoid oversubscription. Defaults to 0.
@@ -1995,7 +1992,8 @@ def rmsynth_nufft(
             x=exponent,
             c=np.ascontiguousarray(pol_cube.T),
             s=(phi_arr_radm2 * 2).astype(exponent.dtype),
-            eps=eps,
+            # As accurate as the data's precision allows
+            eps=float(np.finfo(exponent.dtype).eps),
             allow_tol_too_small=1,
             isign=-1,
             nthreads=nthreads,
@@ -2026,7 +2024,6 @@ def inverse_rmsynth_nufft(
     lambda_sq_arr_m2: NDArray[np.float64],
     phi_arr_radm2: NDArray[np.float64],
     lam_sq_0_m2: float,
-    eps: float = 1e-6,
     nthreads: int = 0,
 ) -> NDArray[np.complexfloating]:
     """Inverse RM-synthesis - FDF to Stokes Q and U in wavelength^2 space.
@@ -2036,8 +2033,6 @@ def inverse_rmsynth_nufft(
         lambda_sq_arr_m2 (NDArray[np.float64]): Wavelength^2 values in m^2
         phi_arr_radm2 (NDArray[np.float64]): Faraday depth values in rad/m^2
         lam_sq_0_m2 (float): Reference wavelength^2 value
-        eps (float, optional): NUFFT tolerance, met as closely as the data's
-            precision allows. Defaults to 1e-6.
         nthreads (int, optional): finufft OpenMP threads. 0 uses finufft's default
             (all cores). Defaults to 0.
 
@@ -2073,7 +2068,8 @@ def inverse_rmsynth_nufft(
             x=(phi_arr_radm2 * 2).astype(exponent.dtype),
             c=fdf_pol_cube_2d.T.astype(complex),  # type: ignore[attr-defined,unused-ignore]
             s=exponent,
-            eps=eps,
+            # As accurate as the data's precision allows
+            eps=float(np.finfo(exponent.dtype).eps),
             allow_tol_too_small=1,
             isign=1,
             nthreads=nthreads,
@@ -2097,7 +2093,6 @@ def get_rmsf_nufft(
     do_fit_rmsf: bool = False,
     do_fit_rmsf_real: bool = False,
     rmsf_fitting_size: float = 1.25,
-    eps: float = 1e-6,
     nthreads: int = 0,
     reuse_rmsf: bool = True,
 ) -> RMSFResults:
@@ -2117,8 +2112,6 @@ def get_rmsf_nufft(
         do_fit_rmsf_real (bool, optional): Fit the *real* part of the. Defaults to False.
         rmsf_fitting_size (float, optional): Fit window in analytic FWHMs, cut at
             the main lobe's first minimum. Defaults to 1.25.
-        eps (float, optional): NUFFT tolerance, met as closely as the data's
-            precision allows. Defaults to 1e-6.
         nthreads (int, optional): finufft OpenMP threads. 0 uses finufft's default
             (all cores). Set to 1 when parallelising across chunks with dask, to
             avoid oversubscription. Defaults to 0.
@@ -2265,7 +2258,8 @@ def get_rmsf_nufft(
                 complex_dtype(weight_cube.dtype)
             ),
             s=(phi_double_arr_radm2[::-1] * 2).astype(exponent.dtype),
-            eps=eps,
+            # As accurate as the data's precision allows
+            eps=float(np.finfo(exponent.dtype).eps),
             allow_tol_too_small=1,
             nthreads=nthreads,
         )

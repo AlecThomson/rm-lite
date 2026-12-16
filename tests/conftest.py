@@ -29,18 +29,6 @@ def chunked() -> Callable[..., da.Array]:
 
 
 @pytest.fixture(scope="session")
-def relative_error() -> Callable[..., float]:
-    """L2 error of `actual` relative to `desired`, the measure finufft's eps bounds."""
-
-    def error(
-        actual: NDArray[np.complexfloating], desired: NDArray[np.complexfloating]
-    ) -> float:
-        return float(np.linalg.norm(actual - desired) / np.linalg.norm(desired))
-
-    return error
-
-
-@pytest.fixture(scope="session")
 def fits_cube() -> Callable[..., Path]:
     """Write a cube to FITS as big-endian float32, with a FREQ WCS if given."""
 

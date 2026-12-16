@@ -298,9 +298,7 @@ def test_field_spectral_index_recovers_alpha() -> None:
 
 
 @pytest.mark.parametrize("mode", ["global", "per_pixel"])
-def test_1d_matches_3d_under_variance_weighting(
-    mode: StokesIWeighting, relative_error: Callable[..., float]
-) -> None:
+def test_1d_matches_3d_under_variance_weighting(mode: StokesIWeighting) -> None:
     """The 1D tool weights a spectrum as the 3D tool weights its pixel."""
     model = two_spectral_indices()
     sigma = 0.01
@@ -327,9 +325,7 @@ def test_1d_matches_3d_under_variance_weighting(
             stokes_i_weight_alpha=-1.5,
         )
         ref_fdf = ref.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
-        # Each path runs its own NUFFT at the default eps=1e-6, within 2 eps of
-        # the exact FDF, so the two agree to 4 eps.
-        assert relative_error(fdf_cube[:, 0, i], ref_fdf) <= 4e-6
+        np.testing.assert_allclose(fdf_cube[:, 0, i], ref_fdf, rtol=1e-6, atol=1e-10)
 
 
 @pytest.mark.filterwarnings("ignore: All channels masked")

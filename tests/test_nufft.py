@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable
 from time import time
 from typing import Any, NamedTuple
 
@@ -315,19 +314,23 @@ def fake_data() -> FakeData:
     )
 
 
-@pytest.mark.parametrize("eps", [1e-4, 1e-6, 1e-8, 1e-10])
-def test_rmsynth(
-    fake_data: FakeData, eps: float, relative_error: Callable[..., float]
-) -> None:
-    """The NUFFT FDF is within eps of a double-precision DFT."""
+def relative_error(actual: NDArray[Any], desired: NDArray[Any]) -> float:
+    """L2 error of `actual` relative to `desired`, the measure finufft bounds."""
+    return float(np.linalg.norm(actual - desired) / np.linalg.norm(desired))
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_rmsynth(fake_data: FakeData, dtype: type[np.floating]) -> None:
+    """The NUFFT FDF matches a double-precision DFT to the data's precision."""
     tick = time()
     FDFcube = rmsynth_nufft(
-        complex_pol_arr=fake_data.stokes_q + 1j * fake_data.stokes_u,
+        complex_pol_arr=(fake_data.stokes_q + 1j * fake_data.stokes_u).astype(
+            np.result_type(dtype, np.complex64)
+        ),
         lambda_sq_arr_m2=fake_data.lsq,
         phi_arr_radm2=fake_data.phis,
-        weight_arr=fake_data.weights,
+        weight_arr=fake_data.weights.astype(dtype),
         lam_sq_0_m2=fake_data.lsq_0,
-        eps=eps,
     )
     tock = time()
     msg = f"Time taken for NUFFT: {(tock - tick) * 1000:0.2f} ms"
@@ -346,20 +349,18 @@ def test_rmsynth(
     msg = f"Time taken for DFT: {(tock - tick) * 1000:0.2f} ms"
     logger.info(msg)
 
-    # finufft's eps bounds the relative L2 error; it lands within a small factor.
-    assert relative_error(FDFcube, FDFcube_old) <= 2 * eps
+    assert relative_error(FDFcube, FDFcube_old) <= 100 * np.finfo(dtype).eps
 
 
-@pytest.mark.parametrize("eps", [1e-4, 1e-6, 1e-8, 1e-10])
-def test_rmsf(fake_data: FakeData, eps: float, relative_error: Callable[..., float]):
-    """The NUFFT RMSF is within eps of a double-precision DFT."""
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_rmsf(fake_data: FakeData, dtype: type[np.floating]):
+    """The NUFFT RMSF matches a double-precision DFT to the data's precision."""
     tick = time()
     RMSFcube, phi2Arr, fwhmRMSFArr, statArr = get_rmsf_nufft(
         lambda_sq_arr_m2=fake_data.lsq,
         phi_arr_radm2=fake_data.phis,
-        weight_arr=fake_data.weights,
+        weight_arr=fake_data.weights.astype(dtype),
         lam_sq_0_m2=fake_data.lsq_0,
-        eps=eps,
     )
     tock = time()
     msg = f"Time taken for NUFFT: {(tock - tick) * 1000:0.2f} ms"
@@ -377,8 +378,9 @@ def test_rmsf(fake_data: FakeData, eps: float, relative_error: Callable[..., flo
     logger.info(msg)
 
     assert np.array_equal(phi2Arr, phi2Arr_old)
-    assert relative_error(RMSFcube, RMSFcube_old) <= 2 * eps
-    assert np.allclose(fwhmRMSFArr, fwhmRMSFArr_old, rtol=2 * eps, atol=0)
+    tolerance = 100 * np.finfo(dtype).eps
+    assert relative_error(RMSFcube, RMSFcube_old) <= tolerance
+    assert np.allclose(fwhmRMSFArr, fwhmRMSFArr_old, rtol=tolerance, atol=0)
 
 
 def rmsf_for_mask(

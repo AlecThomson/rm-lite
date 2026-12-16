@@ -115,9 +115,7 @@ def require(cube: da.Array | None) -> da.Array:
 
 @pytest.mark.filterwarnings("ignore: All channels masked")
 def test_rmsynth_3d_matches_1d_per_pixel(
-    synthetic_cube: SyntheticCube,
-    chunked: Callable[..., da.Array],
-    relative_error: Callable[..., float],
+    synthetic_cube: SyntheticCube, chunked: Callable[..., da.Array]
 ):
     """Chunked 3D dirty FDF must match rm_lite.tools_1d.rmsynth per pixel."""
     ny, nx = synthetic_cube.rm_map.shape
@@ -144,9 +142,7 @@ def test_rmsynth_3d_matches_1d_per_pixel(
                 weight_type="uniform",
             )
             ref_fdf = ref.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
-            # Each path runs its own NUFFT at the default eps=1e-6, within 2 eps of
-            # the exact FDF, so the two agree to 4 eps.
-            assert relative_error(fdf_cube[:, j, i], ref_fdf) <= 4e-6
+            np.testing.assert_allclose(fdf_cube[:, j, i], ref_fdf, atol=1e-8)
 
 
 @pytest.mark.filterwarnings("ignore: All channels masked")

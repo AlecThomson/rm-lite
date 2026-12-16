@@ -102,9 +102,7 @@ def half_max_fwhm(
     return float(phi_arr_radm2[right] - phi_arr_radm2[left])
 
 
-def test_stokes_i_model_path_matches_1d_per_pixel(
-    chunked: Callable[..., da.Array], relative_error: Callable[..., float]
-):
+def test_stokes_i_model_path_matches_1d_per_pixel(chunked: Callable[..., da.Array]):
     """3D fractional-then-rescaled FDF (model supplied) must match 1D per pixel."""
     cube = make_stokes_i_cube(alpha=-1.2)
     ny, nx = cube.rm_map.shape
@@ -134,9 +132,7 @@ def test_stokes_i_model_path_matches_1d_per_pixel(
                 weight_type="uniform",
             )
             ref_fdf = ref.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
-            # Each path runs its own NUFFT at the default eps=1e-6, within 2 eps of
-            # the exact FDF, so the two agree to 4 eps.
-            assert relative_error(fdf_cube[:, j, i], ref_fdf) <= 4e-6
+            np.testing.assert_allclose(fdf_cube[:, j, i], ref_fdf, atol=1e-8)
 
 
 @pytest.mark.parametrize("fit_function", ["log", "linear"])
