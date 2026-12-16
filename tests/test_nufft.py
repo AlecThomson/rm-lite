@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import Callable
 from time import time
 from typing import Any, NamedTuple
 
@@ -316,9 +317,11 @@ def fake_data() -> FakeData:
     )
 
 
-@pytest.mark.parametrize("eps", [1e-4, 1e-5, 1e-6, 1e-8])
-def test_rmsynth(fake_data: FakeData, eps: float) -> None:
-    """Test the NUFFT RM-synthesis routine against DFT."""
+@pytest.mark.parametrize("eps", [1e-4, 1e-6, 1e-8, 1e-10])
+def test_rmsynth(
+    fake_data: FakeData, eps: float, relative_error: Callable[..., float]
+) -> None:
+    """The NUFFT FDF is within eps of a double-precision DFT."""
     tick = time()
     FDFcube = rmsynth_nufft(
         complex_pol_arr=fake_data.stokes_q + 1j * fake_data.stokes_u,
@@ -340,21 +343,19 @@ def test_rmsynth(fake_data: FakeData, eps: float) -> None:
         phiArr_radm2=fake_data.phis,
         weightArr=fake_data.weights,
         lam0Sq_m2=fake_data.lsq_0,
+        nBits=64,
     )
     tock = time()
     msg = f"Time taken for DFT: {(tock - tick) * 1000:0.2f} ms"
     logger.info(msg)
 
-    # fiNUFFT can't go below 1e-8 in precision!
-    if eps == 1e-8:
-        assert np.allclose(FDFcube, FDFcube_old, rtol=eps * 10, atol=eps * 10)
-    else:
-        assert np.allclose(FDFcube, FDFcube_old, rtol=eps, atol=eps)
+    # finufft's eps bounds the relative L2 error; it lands within a small factor.
+    assert relative_error(FDFcube, FDFcube_old) <= 2 * eps
 
 
-@pytest.mark.parametrize("eps", [1e-4, 1e-5, 1e-6, 1e-8])
-def test_rmsf(fake_data: FakeData, eps: float):
-    """Test the NUFFT RMSF routine against DFT."""
+@pytest.mark.parametrize("eps", [1e-4, 1e-6, 1e-8, 1e-10])
+def test_rmsf(fake_data: FakeData, eps: float, relative_error: Callable[..., float]):
+    """The NUFFT RMSF is within eps of a double-precision DFT."""
     tick = time()
     RMSFcube, phi2Arr, fwhmRMSFArr, statArr = get_rmsf_nufft(
         lambda_sq_arr_m2=fake_data.lsq,
@@ -373,26 +374,15 @@ def test_rmsf(fake_data: FakeData, eps: float):
         phiArr_radm2=fake_data.phis,
         weightArr=fake_data.weights,
         lam0Sq_m2=fake_data.lsq_0,
+        nBits=64,
     )
     tock = time()
     msg = f"Time taken for DFT: {(tock - tick) * 1000:0.2f} ms"
     logger.info(msg)
 
-    # fiNUFFT can't go below 1e-8 in precision!
-    for name, new, old in zip(
-        ["phi2Arr", "RMSFcube", "fwhmRMSFArr"],
-        [phi2Arr, RMSFcube, fwhmRMSFArr],
-        [phi2Arr_old, RMSFcube_old, fwhmRMSFArr_old],
-        strict=False,
-    ):
-        msg = f"Testing {name}"
-        logger.info(msg)
-        if eps == 1e-8:
-            assert np.allclose(new, old, rtol=eps * 10, atol=eps * 10)
-        else:
-            msg = f"{new=},{old=}"
-            logger.info(msg)
-            assert np.allclose(new, old, rtol=eps * 2, atol=eps * 2)
+    assert np.array_equal(phi2Arr, phi2Arr_old)
+    assert relative_error(RMSFcube, RMSFcube_old) <= 2 * eps
+    assert np.allclose(fwhmRMSFArr, fwhmRMSFArr_old, rtol=2 * eps, atol=0)
 
 
 def rmsf_for_mask(
