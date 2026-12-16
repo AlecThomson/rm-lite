@@ -8,7 +8,7 @@ author = "Alec Thomson"
 version = release = importlib.metadata.version("rm_lite")
 
 extensions = [
-    "myst_parser",
+    "myst_nb",
     "sphinx.ext.autodoc",
     "sphinx.ext.intersphinx",
     "sphinx.ext.mathjax",
@@ -16,7 +16,6 @@ extensions = [
     "sphinx_autodoc_typehints",
     "sphinx_copybutton",
     "autoapi.extension",
-    "nbsphinx",
 ]
 
 autoapi_type = "python"
@@ -40,7 +39,15 @@ html_theme = "furo"
 
 myst_enable_extensions = [
     "colon_fence",
+    "dollarmath",
 ]
+myst_heading_anchors = 3
+
+# Notebooks are executed at build time so the docs always match the code.
+nb_execution_mode = "force"
+nb_execution_timeout = -1
+nb_execution_raise_on_error = True
+nb_merge_streams = True
 
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
