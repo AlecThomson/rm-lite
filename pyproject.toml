@@ -32,7 +32,7 @@ dependencies = [
     "scipy",
     "astropy>=6",
     "tqdm",
-    "finufft",
+    "finufft>=2.6",
     "polars",
     "dask[array]",
     "zarr>=3",

@@ -46,15 +46,14 @@ def do_rmsynth_planes_old(
     phiArr_radm2,
     weightArr=None,
     lam0Sq_m2=None,
-    nBits=32,
     verbose=False,
     log=print,
 ):
     """Perform RM-synthesis on Stokes Q and U cubes, a plane at a time."""
 
-    # Default data types
-    dtFloat = "float" + str(nBits)
-    dtComplex = "complex" + str(2 * nBits)
+    # Work in the precision of the inputs
+    dtFloat = np.result_type(dataQ, dataU, lambdaSqArr_m2)
+    dtComplex = np.result_type(dtFloat, np.complex64)
 
     # Set the weight array
     if weightArr is None:
@@ -159,15 +158,14 @@ def get_rmsf_planes_old(
     mskArr=None,
     lam0Sq_m2=None,
     double=True,
-    nBits=32,
     verbose=False,
     log=print,
 ):
     """Calculate the Rotation Measure Spread Function from inputs."""
 
-    # Default data types
-    dtFloat = "float" + str(nBits)
-    dtComplex = "complex" + str(2 * nBits)
+    # Work in the precision of the inputs
+    dtFloat = np.result_type(lambdaSqArr_m2, phiArr_radm2)
+    dtComplex = np.result_type(dtFloat, np.complex64)
 
     # For cleaning the RMSF should extend by 1/2 on each side in phi-space
     phi2Arr = make_double_phi_arr(phiArr_radm2) if double else phiArr_radm2
@@ -316,17 +314,23 @@ def fake_data() -> FakeData:
     )
 
 
-@pytest.mark.parametrize("eps", [1e-4, 1e-5, 1e-6, 1e-8])
-def test_rmsynth(fake_data: FakeData, eps: float) -> None:
-    """Test the NUFFT RM-synthesis routine against DFT."""
+def relative_error(actual: NDArray[Any], desired: NDArray[Any]) -> float:
+    """L2 error of `actual` relative to `desired`, the measure finufft bounds."""
+    return float(np.linalg.norm(actual - desired) / np.linalg.norm(desired))
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_rmsynth(fake_data: FakeData, dtype: type[np.floating]) -> None:
+    """The NUFFT FDF matches a double-precision DFT to the data's precision."""
     tick = time()
     FDFcube = rmsynth_nufft(
-        complex_pol_arr=fake_data.stokes_q + 1j * fake_data.stokes_u,
+        complex_pol_arr=(fake_data.stokes_q + 1j * fake_data.stokes_u).astype(
+            np.result_type(dtype, np.complex64)
+        ),
         lambda_sq_arr_m2=fake_data.lsq,
         phi_arr_radm2=fake_data.phis,
-        weight_arr=fake_data.weights,
+        weight_arr=fake_data.weights.astype(dtype),
         lam_sq_0_m2=fake_data.lsq_0,
-        eps=eps,
     )
     tock = time()
     msg = f"Time taken for NUFFT: {(tock - tick) * 1000:0.2f} ms"
@@ -345,23 +349,18 @@ def test_rmsynth(fake_data: FakeData, eps: float) -> None:
     msg = f"Time taken for DFT: {(tock - tick) * 1000:0.2f} ms"
     logger.info(msg)
 
-    # fiNUFFT can't go below 1e-8 in precision!
-    if eps == 1e-8:
-        assert np.allclose(FDFcube, FDFcube_old, rtol=eps * 10, atol=eps * 10)
-    else:
-        assert np.allclose(FDFcube, FDFcube_old, rtol=eps, atol=eps)
+    assert relative_error(FDFcube, FDFcube_old) <= 100 * np.finfo(dtype).eps
 
 
-@pytest.mark.parametrize("eps", [1e-4, 1e-5, 1e-6, 1e-8])
-def test_rmsf(fake_data: FakeData, eps: float):
-    """Test the NUFFT RMSF routine against DFT."""
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_rmsf(fake_data: FakeData, dtype: type[np.floating]):
+    """The NUFFT RMSF matches a double-precision DFT to the data's precision."""
     tick = time()
     RMSFcube, phi2Arr, fwhmRMSFArr, statArr = get_rmsf_nufft(
         lambda_sq_arr_m2=fake_data.lsq,
         phi_arr_radm2=fake_data.phis,
-        weight_arr=fake_data.weights,
+        weight_arr=fake_data.weights.astype(dtype),
         lam_sq_0_m2=fake_data.lsq_0,
-        eps=eps,
     )
     tock = time()
     msg = f"Time taken for NUFFT: {(tock - tick) * 1000:0.2f} ms"
@@ -378,21 +377,10 @@ def test_rmsf(fake_data: FakeData, eps: float):
     msg = f"Time taken for DFT: {(tock - tick) * 1000:0.2f} ms"
     logger.info(msg)
 
-    # fiNUFFT can't go below 1e-8 in precision!
-    for name, new, old in zip(
-        ["phi2Arr", "RMSFcube", "fwhmRMSFArr"],
-        [phi2Arr, RMSFcube, fwhmRMSFArr],
-        [phi2Arr_old, RMSFcube_old, fwhmRMSFArr_old],
-        strict=False,
-    ):
-        msg = f"Testing {name}"
-        logger.info(msg)
-        if eps == 1e-8:
-            assert np.allclose(new, old, rtol=eps * 10, atol=eps * 10)
-        else:
-            msg = f"{new=},{old=}"
-            logger.info(msg)
-            assert np.allclose(new, old, rtol=eps * 2, atol=eps * 2)
+    assert np.array_equal(phi2Arr, phi2Arr_old)
+    tolerance = 100 * np.finfo(dtype).eps
+    assert relative_error(RMSFcube, RMSFcube_old) <= tolerance
+    assert np.allclose(fwhmRMSFArr, fwhmRMSFArr_old, rtol=tolerance, atol=0)
 
 
 def rmsf_for_mask(
