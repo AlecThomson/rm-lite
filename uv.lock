@@ -796,21 +796,21 @@ wheels = [
 
 [[package]]
 name = "finufft"
-version = "2.5.1"
+version = "2.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "packaging" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e0/a6/7cbd2b05862878673f9c8d61a31095a7e96897f7debcdb78231e4ad1c447/finufft-2.5.1.tar.gz", hash = "sha256:b0c630717442cb3519948e5f73b5dee68871c0f0e3b8c2eafbec0fcccf89f6b9", size = 120733, upload-time = "2026-04-09T19:25:35.965Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b1/8c/2cb49aa7d6adfeb455bb544d18bf7777da1c0b7b239830d795b866ac3a46/finufft-2.5.1-py3-none-macosx_14_0_arm64.whl", hash = "sha256:3f57c3ab02a050980ba578d9f322305e77f538009ebf8cb70df77c95443f031e", size = 2731206, upload-time = "2026-04-08T23:41:58.281Z" },
-    { url = "https://files.pythonhosted.org/packages/10/3c/405e041c13e625833002bf99934c760f74c01d44b7d84796a52847208741/finufft-2.5.1-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:3b20990fa7cfad54f63118b2e95a908c91dbcbb01e4c544755985ccbe6216aa6", size = 7804274, upload-time = "2026-04-08T23:41:59.956Z" },
-    { url = "https://files.pythonhosted.org/packages/74/4b/b88cd3266c653f871c3c93504d0b9edca22d1e725a64b67a3c53ad7b2896/finufft-2.5.1-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:2cec94f1dfe45f77d92b9a4cd523445f4d51c10d0a74d3eaf3c90f17293693f0", size = 7632155, upload-time = "2026-04-08T23:42:01.542Z" },
-    { url = "https://files.pythonhosted.org/packages/ff/7f/55ca2e564fdf83d8473befdaa4e52425d0f880f3302d7952f755c3412972/finufft-2.5.1-py3-none-musllinux_1_1_x86_64.whl", hash = "sha256:e3881a331360eba3f76b7f1c69d9b641e02ba05584da76cc221191c95c7be8da", size = 8366930, upload-time = "2026-04-08T23:42:03.185Z" },
-    { url = "https://files.pythonhosted.org/packages/ad/0f/e9bf300b8d6a76cb3e6d306c62688c8f4fac73250be9d073c5f17bdd77ba/finufft-2.5.1-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:8bb04c741b79e5de66010e6be17fd01eb2cf06c0557d58d89de4514d5a68cb37", size = 8638314, upload-time = "2026-04-08T23:42:04.817Z" },
-    { url = "https://files.pythonhosted.org/packages/05/98/a6632d986102cc94a0d9a6ff665c8d736c16ce462b0955c511e17d20b053/finufft-2.5.1-py3-none-win_amd64.whl", hash = "sha256:496ad48706e77f54078e31777bd4a30f33e788ae313ef30d8b1e7d41c7539788", size = 5881286, upload-time = "2026-04-08T23:42:07.132Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/30/53c1a4da6b06f22a4185e9f2491c9d8c8fca7781d4da81051b83b404d7d2/finufft-2.6.0-py3-none-macosx_14_0_arm64.whl", hash = "sha256:7b56c7666c59ec3b21f4fb44e758a7024ea53f9ffd8cce539835a093aa6a001c", size = 1698054, upload-time = "2026-12-02T20:31:28.634Z" },
+    { url = "https://files.pythonhosted.org/packages/98/b9/3334ae112e596d39cedf2977db40be9d12e0a4dfd15f76cd9b7d01751464/finufft-2.6.0-py3-none-macosx_14_0_x86_64.whl", hash = "sha256:62178db063905d8ac09b351304628bacf25b5c89e8dc0514c8b7b3c9a1d9a9a8", size = 3328803, upload-time = "2026-12-02T20:31:29.925Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/df/c6bcefbec31d8b25705c9e01e5ab5cc8944c0749a86ce0e491b29751b29d/finufft-2.6.0-py3-none-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:723b19a6b7e3b431af6d9728caabf3d1bae35dd7f6ca96fbc651012d08424817", size = 2254582, upload-time = "2026-12-02T20:31:31.144Z" },
+    { url = "https://files.pythonhosted.org/packages/16/e2/496b02f220b510ad577023595b814180622c85917c0c2279087087916f5b/finufft-2.6.0-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:94613d185c5e394e46914c260ceb5299f6ceea815353cc47260df76ee11d7e14", size = 4078441, upload-time = "2026-12-02T20:31:32.354Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/99/7e3ace26be553822545cad19aa3697417cafef7db49fd0320fd4882d8b47/finufft-2.6.0-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:804d1b5c3954147b24be3ed4d40cd5cedd5b5eb5e946c5c81fedb25a292fbef4", size = 3309032, upload-time = "2026-12-02T20:31:33.752Z" },
+    { url = "https://files.pythonhosted.org/packages/7e/bc/379eba2d52380c3f7c6f80a680bc12029b0bd39a745fdb7a25d80017f428/finufft-2.6.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:831ab0e961309c027bc670656da67d15109ae0a9049c02955cb43c3d7c072411", size = 5159459, upload-time = "2026-12-02T20:31:35.071Z" },
+    { url = "https://files.pythonhosted.org/packages/0a/e2/4c02af90578293842919f61167c24675a5ff6cf603c595bcb4b770037d07/finufft-2.6.0-py3-none-win_amd64.whl", hash = "sha256:b1e846829fa93d96a404914400e67641cb0a75f39487cbeb82afa570738fa109", size = 5997378, upload-time = "2026-12-02T20:31:36.603Z" },
 ]
 
 [[package]]
@@ -2846,7 +2846,7 @@ requires-dist = [
     { name = "dask", extras = ["array"] },
     { name = "distributed", marker = "extra == 'dev'" },
     { name = "distributed", marker = "extra == 'docs'" },
-    { name = "finufft" },
+    { name = "finufft", specifier = ">=2.6" },
     { name = "furo", marker = "extra == 'docs'", specifier = ">=2023.8.17" },
     { name = "ipython", marker = "extra == 'dev'" },
     { name = "jupyter", marker = "extra == 'dev'" },
