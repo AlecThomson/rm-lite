@@ -47,15 +47,14 @@ def do_rmsynth_planes_old(
     phiArr_radm2,
     weightArr=None,
     lam0Sq_m2=None,
-    nBits=32,
     verbose=False,
     log=print,
 ):
     """Perform RM-synthesis on Stokes Q and U cubes, a plane at a time."""
 
-    # Default data types
-    dtFloat = "float" + str(nBits)
-    dtComplex = "complex" + str(2 * nBits)
+    # Work in the precision of the inputs
+    dtFloat = np.result_type(dataQ, dataU, lambdaSqArr_m2)
+    dtComplex = np.result_type(dtFloat, np.complex64)
 
     # Set the weight array
     if weightArr is None:
@@ -160,15 +159,14 @@ def get_rmsf_planes_old(
     mskArr=None,
     lam0Sq_m2=None,
     double=True,
-    nBits=32,
     verbose=False,
     log=print,
 ):
     """Calculate the Rotation Measure Spread Function from inputs."""
 
-    # Default data types
-    dtFloat = "float" + str(nBits)
-    dtComplex = "complex" + str(2 * nBits)
+    # Work in the precision of the inputs
+    dtFloat = np.result_type(lambdaSqArr_m2, phiArr_radm2)
+    dtComplex = np.result_type(dtFloat, np.complex64)
 
     # For cleaning the RMSF should extend by 1/2 on each side in phi-space
     phi2Arr = make_double_phi_arr(phiArr_radm2) if double else phiArr_radm2
@@ -343,7 +341,6 @@ def test_rmsynth(
         phiArr_radm2=fake_data.phis,
         weightArr=fake_data.weights,
         lam0Sq_m2=fake_data.lsq_0,
-        nBits=64,
     )
     tock = time()
     msg = f"Time taken for DFT: {(tock - tick) * 1000:0.2f} ms"
@@ -374,7 +371,6 @@ def test_rmsf(fake_data: FakeData, eps: float, relative_error: Callable[..., flo
         phiArr_radm2=fake_data.phis,
         weightArr=fake_data.weights,
         lam0Sq_m2=fake_data.lsq_0,
-        nBits=64,
     )
     tock = time()
     msg = f"Time taken for DFT: {(tock - tick) * 1000:0.2f} ms"
