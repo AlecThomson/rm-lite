@@ -117,4 +117,5 @@ def estimate_channel_noise_mad(
     q_noise, u_noise = compute(da_channel_mad(stokes_q), da_channel_mad(stokes_u))
     tock = time.time()
     logger.info(f"Per-channel noise estimation completed in {tock - tick:.3g} seconds.")
-    return np.asarray(np.abs(q_noise + u_noise) / 2.0, dtype=np.float64)
+    noise: NDArray[np.float64] = np.abs(q_noise + u_noise) / 2.0
+    return noise
