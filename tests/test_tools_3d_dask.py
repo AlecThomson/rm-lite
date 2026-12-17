@@ -502,6 +502,22 @@ def test_estimate_channel_noise_mad_is_spatial_chunk_invariant(
     np.testing.assert_array_equal(fine, coarse)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_estimate_channel_noise_mad_keeps_the_cube_precision(
+    dtype, chunked: Callable[..., da.Array]
+):
+    """A float32 cube gives float32 noise, so the weights stay float32 too."""
+    rng = np.random.default_rng(3)
+    stokes_q = rng.normal(0, 1, (6, 8, 8)).astype(dtype)
+    stokes_u = rng.normal(0, 1, (6, 8, 8)).astype(dtype)
+
+    noise = estimate_channel_noise_mad(
+        chunked(stokes_q, -1, -1), chunked(stokes_u, -1, -1)
+    )
+
+    assert noise.dtype == dtype
+
+
 def test_estimate_channel_noise_mad_shape_mismatch_raises(
     chunked: Callable[..., da.Array],
 ):
