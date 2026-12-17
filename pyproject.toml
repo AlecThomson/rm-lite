@@ -35,12 +35,15 @@ dependencies = [
     "finufft>=2.6",
     "polars",
     "dask[array]",
-    "zarr>=3",
     "numba>=0.61",
 ]
 
 [project.optional-dependencies]
+io = [
+    "dafits[zarr]>=3.0.1",
+]
 dev = [
+    "rm-lite[io]",
     "ruff",
     "pytest",
     "pytest-cov",
@@ -54,6 +57,7 @@ dev = [
     "distributed",
 ]
 docs = [
+    "rm-lite[io]",
     "sphinx>=7.0",
     "sphinx_copybutton",
     "sphinx_autodoc_typehints",
@@ -144,7 +148,7 @@ follow_imports = "skip"
 # dask.array's public API (map_blocks, to_delayed, from_delayed, block,
 # to_zarr, from_array, delayed) is largely untyped.
 module = [
-    "rm_lite.utils.dask_io",
+    "rm_lite.tools_3d.io",
     "rm_lite.tools_3d.rmsynth",
     "rm_lite.tools_3d.rmclean",
     "test_tools_3d_dask",

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import logging
-from functools import partial
-from pathlib import Path
 from typing import Any, Literal, NamedTuple, cast, get_args
 
 import dask.array as da
@@ -16,20 +14,8 @@ from rm_lite.utils.arrays import (
     broadcast_over_channels,
     complex_dtype,
     divide_quiet,
-    error_from_weight_cube,
     real_dtype,
     zero_nonfinite,
-)
-from rm_lite.utils.dask_io import (
-    DEFAULT_TARGET_CHUNK_MB,
-    complex_pol_dask,
-    estimate_channel_noise_mad,
-    estimate_single_stokes_channel_noise,
-    fits_cube_to_zarr,
-    freq_arr_hz_from_header,
-    read_cube_channel_chunks,
-    read_cube_dask,
-    zarr_store_layout,
 )
 from rm_lite.utils.fitting import (
     RobustLoss,
@@ -41,6 +27,7 @@ from rm_lite.utils.fitting import (
     ref_flux_from_block,
 )
 from rm_lite.utils.logging import logger, quiet_logs
+from rm_lite.utils.noise import estimate_single_stokes_channel_noise
 from rm_lite.utils.synthesis import (
     FDFOptions,
     LamSq0Mode,
@@ -50,7 +37,6 @@ from rm_lite.utils.synthesis import (
     TheoreticalNoise,
     WeightType,
     apply_weight_type,
-    compute_phi_grid,
     compute_rmsynth_params,
     compute_theoretical_noise,
     derotate_to,
@@ -62,6 +48,8 @@ from rm_lite.utils.synthesis import (
     rmsynth_nufft,
     stokes_i_template,
 )
+
+DEFAULT_TARGET_CHUNK_MB = 256
 
 
 class RMSynth3DResults(NamedTuple):
@@ -935,7 +923,7 @@ def rmsynth_3d(
         stokes_q, stokes_u, n_phi_double, fdf_dtype, target_chunk_mb
     )
 
-    pol_cube = complex_pol_dask(stokes_q, stokes_u)
+    pol_cube = stokes_q + 1j * stokes_u
 
     # Optional per-pixel Stokes I fractional-polarization correction. Either a
     # model cube is supplied directly, or one is fitted per pixel; Q/U are then
@@ -1129,363 +1117,4 @@ def rmsynth_3d(
         per_pixel_rmsf=rmsf_recipe,
         stokes_i_weighting=weighting,
         stokes_i_weight_alpha=weight_alpha,
-    )
-
-
-def get_noise_from_error_fits(
-    stokes_q_error_file: str | Path,
-    stokes_u_error_file: str | Path,
-    target_chunk_mb: float = DEFAULT_TARGET_CHUNK_MB,
-    spatial_chunk: tuple[int, int] | None = None,
-) -> da.Array:
-    """Lazy per-pixel noise cube, the mean of the Q and U error cubes."""
-    stokes_q_error, _ = read_cube_dask(
-        stokes_q_error_file,
-        target_chunk_mb=target_chunk_mb,
-        spatial_chunk=spatial_chunk,
-    )
-    stokes_u_error, _ = read_cube_dask(
-        stokes_u_error_file,
-        target_chunk_mb=target_chunk_mb,
-        spatial_chunk=spatial_chunk,
-    )
-
-    return (stokes_q_error + stokes_u_error) / 2
-
-
-def get_noise_from_fits(
-    stokes_q_file: str | Path,
-    stokes_u_file: str | Path,
-    target_chunk_mb: float = DEFAULT_TARGET_CHUNK_MB,
-) -> NDArray[np.float64]:
-    """Per-channel noise estimated from the Q and U cubes themselves.
-
-    Computed, not lazy, so it comes back as a plain (n_freq,) array.
-    """
-    # Per-channel noise needs whole image planes, so it gets its own
-    # frequency-chunked read
-    q_planes, _ = read_cube_channel_chunks(
-        stokes_q_file, target_chunk_mb=target_chunk_mb
-    )
-    u_planes, _ = read_cube_channel_chunks(
-        stokes_u_file, target_chunk_mb=target_chunk_mb
-    )
-    return estimate_channel_noise_mad(q_planes, u_planes)
-
-
-def get_weight_arr_from_fits(
-    stokes_q_file: str | Path | None = None,
-    stokes_u_file: str | Path | None = None,
-    stokes_q_error_file: str | Path | None = None,
-    stokes_u_error_file: str | Path | None = None,
-    target_chunk_mb: float = DEFAULT_TARGET_CHUNK_MB,
-    noise_files_are_weight: bool = False,
-    spatial_chunk: tuple[int, int] | None = None,
-) -> NDArray[np.float64] | da.Array:
-    """The weight array for `rmsynth_3d`, from error cubes or from Q/U themselves.
-
-    Error cubes take priority when given, and yield a lazy per-pixel
-    (n_freq, ny, nx) dask weight array; falling back to Q/U gives a computed
-    per-channel (n_freq,) one. `noise_files_are_weight` takes the error cubes
-    as weights directly, skipping the 1/noise**2 inversion.
-    """
-    no_stokes_files = stokes_q_file is None and stokes_u_file is None
-    no_error_files = stokes_q_error_file is None and stokes_u_error_file is None
-
-    if no_stokes_files and no_error_files:
-        msg = "Must provide at least Stokes QU files -OR- Stokes QU error files"
-        raise ValueError(msg)
-
-    if not no_error_files:
-        # If user supplies error files - they take priority
-        if stokes_q_error_file is None or stokes_u_error_file is None:
-            msg = f"Must pass both Q and U error file! Got {stokes_q_error_file=} {stokes_u_error_file=}"
-            raise ValueError(msg)
-        noise_arr = get_noise_from_error_fits(
-            stokes_q_error_file,
-            stokes_u_error_file,
-            target_chunk_mb,
-            spatial_chunk=spatial_chunk,
-        )
-        if noise_files_are_weight:
-            logger.warning(
-                "Interpreting Q and U error files directly as weights! Will not invert and square"
-            )
-            return noise_arr
-    else:
-        # Fall back to noise estimate from QU cubes
-        if stokes_q_file is None or stokes_u_file is None:
-            msg = f"Must pass both Q and U file! Got {stokes_q_file=} {stokes_u_file=}"
-            raise ValueError(msg)
-        noise_arr = get_noise_from_fits(stokes_q_file, stokes_u_file, target_chunk_mb)
-
-    return 1.0 / noise_arr**2
-
-
-def _convert_cubes_to_zarr(
-    cube_files: dict[str, str | Path | None],
-    spatial_chunk: tuple[int, int],
-    shard_rows: int,
-) -> dict[str, Path | None]:
-    """Copy each cube to a zarr store beside it, chunked for the FDF.
-
-    `cube.fits` gives `cube.zarr`, so a store is always named after the cube it
-    came from and two cubes can never land on the same one.
-
-    Rewritten every run rather than reused: a store that no longer matches its
-    cube would be used without anyone noticing. Convert once with
-    `rm_lite.utils.dask_io.fits_cube_to_zarr` and pass the stores in directly to
-    keep them between runs.
-    """
-    converted: dict[str, Path | None] = {}
-    # One at a time, so each logs its own time. Batching them into one graph
-    # gains nothing: a cube already has far more bands than there are workers.
-    for name, path in cube_files.items():
-        if path is None or Path(path).suffix == ".zarr":
-            converted[name] = None if path is None else Path(path)
-            continue
-        converted[name] = fits_cube_to_zarr(
-            path,
-            Path(path).with_suffix(".zarr"),
-            spatial_chunk=spatial_chunk,
-            shard_rows=shard_rows,
-        )
-    return converted
-
-
-def rmsynth_3d_from_fits(
-    stokes_q_file: str | Path,
-    stokes_u_file: str | Path,
-    stokes_q_error_file: str | Path | None = None,
-    stokes_u_error_file: str | Path | None = None,
-    noise_files_are_weight: bool = False,
-    weight_arr: NDArray[np.float64] | da.Array | None = None,
-    lam_sq_0_m2: float | LamSq0Mode = "auto",
-    phi_max_radm2: float | None = None,
-    d_phi_radm2: float | None = None,
-    n_samples: float | None = 10.0,
-    weight_type: WeightType = "variance",
-    robust: float | None = None,
-    stokes_i_file: str | Path | None = None,
-    stokes_i_error_file: str | Path | None = None,
-    stokes_i_model_file: str | Path | None = None,
-    estimate_stokes_i_noise: bool = False,
-    fit_order: int = 2,
-    fit_function: Literal["log", "linear"] = "log",
-    stokes_i_snr_cut: float | None = 5.0,
-    stokes_i_model_floor_sigma: float = 0.01,
-    stokes_i_robust_loss: RobustLoss = "cauchy",
-    stokes_i_f_scale: float = 3.0,
-    stokes_i_weighting: StokesIWeighting | None = "global",
-    stokes_i_weight_alpha: float | Literal["auto"] = "auto",
-    compute_model_error: bool = False,
-    n_error_samples: int = 1000,
-    per_pixel_rmsf: bool = False,
-    do_fit_rmsf: bool = False,
-    rmsf_fitting_size: float = 1.25,
-    nufft_nthreads: int = 1,
-    target_chunk_mb: float = DEFAULT_TARGET_CHUNK_MB,
-    convert_to_zarr: bool = False,
-    log_level: int = logging.WARNING,
-) -> RMSynth3DResults:
-    """Run RM-synthesis directly on Stokes Q/U cubes on disk.
-
-    Takes FITS cubes, or zarr stores written by
-    `rm_lite.utils.dask_io.fits_cube_to_zarr`. A zarr store is read at the
-    chunking it was written with, which is the point of writing one: a FITS
-    block narrower than the image still costs a full-width read.
-
-    Convenience wrapper around `rm_lite.utils.dask_io.read_cube_dask` +
-    `rmsynth_3d`, for the common case where Q/U are FITS files rather than
-    already-loaded dask arrays. The frequency array is derived from the
-    Stokes Q header's spectral WCS, and, if `weight_arr` is not given, so is
-    the per-channel weight array (via `estimate_channel_noise_mad`).
-
-    Args:
-        stokes_q_file (str | Path): Path to the Stokes Q FITS cube.
-        stokes_u_file (str | Path): Path to the Stokes U FITS cube.
-        stokes_q_error_file (str | Path None, optional): Path to the Stokes Q error cube.
-        stokes_u_error_file (str | Path None, optional): Path to the Stokes U error cube.
-        noise_files_are_weight (bool): Interpret 'error' files directly as weights.
-        weight_arr (NDArray[np.float64] | None, optional): Per-channel weight
-            array. Defaults to an estimate from the cube noise (see
-            `rm_lite.utils.dask_io.estimate_channel_noise_mad`).
-        phi_max_radm2 (float | None, optional): Maximum Faraday depth. Defaults to None.
-        d_phi_radm2 (float | None, optional): Faraday depth resolution. Defaults to None.
-        n_samples (float | None, optional): Number of samples across the RMSF. Defaults to 10.0.
-        weight_type (WeightType, optional): See `rmsynth_3d`. Defaults to "variance".
-        robust (float | None, optional): Briggs robust parameter, required for weight_type='briggs'. Defaults to None.
-        stokes_i_file (str | Path | None, optional): Path to a Stokes I FITS cube
-            (measurements) to fit per pixel for fractional-polarization
-            correction. See `rmsynth_3d`. Defaults to None.
-        stokes_i_error_file (str | Path | None, optional): Path to a Stokes I
-            error FITS cube used to weight the per-pixel fit. Defaults to None.
-        stokes_i_model_file (str | Path | None, optional): Path to a pre-computed
-            Stokes I model FITS cube, used directly (no fitting). Takes
-            precedence over `stokes_i_file`. Defaults to None.
-        estimate_stokes_i_noise (bool, optional): See `rmsynth_3d`. Defaults to False.
-        fit_order (int, optional): See `rmsynth_3d`. Defaults to 2.
-        fit_function ("log", "linear", optional): See `rmsynth_3d`. Defaults to "log".
-        stokes_i_snr_cut (float | None, optional): See `rmsynth_3d`. Defaults to 5.0.
-        stokes_i_model_floor_sigma (float, optional): See `rmsynth_3d`. Defaults to 0.01.
-        stokes_i_robust_loss (RobustLoss, optional): See `rmsynth_3d`. Defaults to "cauchy".
-        stokes_i_f_scale (float, optional): See `rmsynth_3d`. Defaults to 3.0.
-        stokes_i_weighting ("global", "per_pixel", None, optional): See `rmsynth_3d`. Defaults to "global".
-        stokes_i_weight_alpha (float | "auto", optional): See `rmsynth_3d`. Defaults to "auto".
-        compute_model_error (bool, optional): See `rmsynth_3d`. Defaults to False.
-        n_error_samples (int, optional): See `rmsynth_3d`. Defaults to 1000.
-        per_pixel_rmsf (bool, optional): See `rmsynth_3d`. Defaults to False.
-        do_fit_rmsf (bool, optional): See `rmsynth_3d`. Defaults to False.
-        rmsf_fitting_size (float, optional): See `rmsynth_3d`. Defaults to 1.25.
-        nufft_nthreads (int, optional): See `rmsynth_3d`. Defaults to 1.
-        target_chunk_mb (float, optional): Target per-chunk memory footprint
-            in MB, see `read_cube_dask`. Defaults to 256.
-        convert_to_zarr (bool, optional): Copy each cube to a zarr store
-            beside it before reading, chunked as the FDF needs: `cube.fits`
-            gives `cube.zarr`. Worth it for a cube wide enough that the
-            chunking has to split the image width, since a FITS block narrower
-            than the image still costs a full-width read where a zarr chunk
-            costs itself. Defaults to False, reading the cubes where they are.
-        log_level (int, optional): See `rmsynth_3d`. Defaults to `logging.WARNING`.
-
-    Returns:
-        RMSynth3DResults: Lazy dirty FDF cube, the shared RMSF, and associated
-            parameters.
-    """
-    stokes_q, header_q = read_cube_dask(stokes_q_file, target_chunk_mb=target_chunk_mb)
-    freq_arr_hz = freq_arr_hz_from_header(header_q, n_freq=int(stokes_q.shape[0]))
-
-    # The Faraday depth grid follows from the frequencies and options alone, so
-    # the chunking the FDF needs is known before any cube is read. Reading
-    # straight into it leaves nothing to rechunk afterwards.
-    phi_arr_radm2 = compute_phi_grid(
-        freq_arr_hz,
-        FDFOptions(
-            phi_max_radm2=phi_max_radm2,
-            d_phi_radm2=d_phi_radm2,
-            n_samples=n_samples,
-        ),
-    ).phi_arr_radm2
-    spatial_chunk = fdf_spatial_chunk(
-        make_double_phi_arr(phi_arr_radm2).size,
-        complex_dtype(stokes_q.dtype),
-        target_chunk_mb,
-        int(stokes_q.shape[1]),
-        int(stokes_q.shape[2]),
-    )
-    store_chunk = spatial_chunk
-    spatial_q_file: str | Path = stokes_q_file
-    spatial_u_file: str | Path = stokes_u_file
-    spatial_i_file: str | Path | None = stokes_i_file
-    if convert_to_zarr:
-        # A zarr chunk is its own object, so the full-width rule `spatial_chunk`
-        # was sized under does not apply to the store. Same area, so the FDF
-        # chunk costs what it did, but a region read costs a tile not a stripe.
-        store_chunk, shard_rows = zarr_store_layout(
-            n_freq=int(stokes_q.shape[0]),
-            ny=int(stokes_q.shape[1]),
-            nx=int(stokes_q.shape[2]),
-            itemsize=stokes_q.dtype.itemsize,
-            chunk_budget=spatial_chunk,
-            target_chunk_mb=target_chunk_mb,
-        )
-
-        converted = _convert_cubes_to_zarr(
-            {
-                "q": stokes_q_file,
-                "u": stokes_u_file,
-                "q_error": stokes_q_error_file,
-                "u_error": stokes_u_error_file,
-                "i": stokes_i_file,
-                "i_error": stokes_i_error_file,
-                "i_model": stokes_i_model_file,
-            },
-            store_chunk,
-            shard_rows,
-        )
-        # Only the spatial reads move to the stores. The per-channel noise
-        # estimates want whole planes, which a spatially chunked store can only
-        # give by gathering the cube, so those keep reading the FITS.
-        spatial_q_file = converted["q"] or stokes_q_file
-        spatial_u_file = converted["u"] or stokes_u_file
-        stokes_q_error_file = converted["q_error"]
-        stokes_u_error_file = converted["u_error"]
-        spatial_i_file = converted["i"]
-        stokes_i_error_file = converted["i_error"]
-        stokes_i_model_file = converted["i_model"]
-
-    read_cube = partial(
-        read_cube_dask,
-        target_chunk_mb=target_chunk_mb,
-        spatial_chunk=store_chunk,
-    )
-
-    stokes_q, _header_q = read_cube(spatial_q_file)
-    stokes_u, _header_u = read_cube(spatial_u_file)
-
-    # Noise-based types use 1/sigma^2 as their base (uniform_lsq/briggs then apply
-    # the geometric lambda^2 factor); per-channel `uniform` deliberately ignores noise.
-    if weight_arr is None and weight_type in get_args(NoiseWeightType):
-        weight_arr = get_weight_arr_from_fits(
-            stokes_q_file,
-            stokes_u_file,
-            stokes_q_error_file,
-            stokes_u_error_file,
-            target_chunk_mb=target_chunk_mb,
-            noise_files_are_weight=noise_files_are_weight,
-            spatial_chunk=store_chunk,
-        )
-
-    stokes_i = None
-    stokes_i_model = None
-    stokes_i_error: NDArray[np.float64] | da.Array | None = None
-    if stokes_i_model_file is not None:
-        stokes_i_model, _ = read_cube(stokes_i_model_file)
-    elif stokes_i_file is not None:
-        stokes_i, _ = read_cube(spatial_i_file or stokes_i_file)
-        if stokes_i_error_file is not None:
-            stokes_i_error, _ = read_cube(stokes_i_error_file)
-            if noise_files_are_weight:
-                logger.warning(
-                    "Interpreting Stokes I error file as weight! Will sqrt & invert"
-                )
-                stokes_i_error = error_from_weight_cube(stokes_i_error)
-        elif estimate_stokes_i_noise:
-            # Same reason as the Q/U noise above: a frequency-chunked read.
-            i_planes, _ = read_cube_channel_chunks(
-                stokes_i_file, target_chunk_mb=target_chunk_mb
-            )
-            stokes_i_error = estimate_single_stokes_channel_noise(i_planes)
-
-    return rmsynth_3d(
-        stokes_q=stokes_q,
-        stokes_u=stokes_u,
-        freq_arr_hz=freq_arr_hz,
-        weight_arr=weight_arr,
-        lam_sq_0_m2=lam_sq_0_m2,
-        phi_max_radm2=phi_max_radm2,
-        d_phi_radm2=d_phi_radm2,
-        n_samples=n_samples,
-        weight_type=weight_type,
-        robust=robust,
-        stokes_i=stokes_i,
-        stokes_i_error=stokes_i_error,
-        stokes_i_model=stokes_i_model,
-        estimate_stokes_i_noise=estimate_stokes_i_noise,
-        fit_order=fit_order,
-        fit_function=fit_function,
-        stokes_i_snr_cut=stokes_i_snr_cut,
-        stokes_i_model_floor_sigma=stokes_i_model_floor_sigma,
-        stokes_i_robust_loss=stokes_i_robust_loss,
-        stokes_i_f_scale=stokes_i_f_scale,
-        stokes_i_weighting=stokes_i_weighting,
-        stokes_i_weight_alpha=stokes_i_weight_alpha,
-        compute_model_error=compute_model_error,
-        n_error_samples=n_error_samples,
-        per_pixel_rmsf=per_pixel_rmsf,
-        do_fit_rmsf=do_fit_rmsf,
-        rmsf_fitting_size=rmsf_fitting_size,
-        nufft_nthreads=nufft_nthreads,
-        target_chunk_mb=target_chunk_mb,
-        log_level=log_level,
     )
