@@ -59,8 +59,9 @@ pip install git+https://github.com/AlecThomson/rm-lite.git
 ```
 
 rm-lite works on arrays. To run 3D RM-synthesis straight from FITS cubes or zarr
-stores on disk (`rm_lite.tools_3d.io.rmsynth_3d_from_fits`), install the `io`
-extra, which reads them with [dafits](https://github.com/AlecThomson/da-fits):
+stores on disk (`rm_lite.tools_3d.rmsynth.rmsynth_3d_from_fits`), install the
+`io` extra, which reads them with
+[dafits](https://github.com/AlecThomson/da-fits):
 
 ```
 pip install "rm-lite[io]"

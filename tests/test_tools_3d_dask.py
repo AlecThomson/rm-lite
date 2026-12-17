@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import time
 import warnings
@@ -21,21 +22,19 @@ from astropy.io.fits import Header
 from dask.base import compute
 from numpy.typing import NDArray
 from rm_lite.tools_1d.rmsynth import run_rmsynth
-from rm_lite.tools_3d.io import (
-    _freq_arr_hz,
-    _read_channel_planes,
-    _read_cube,
-    _read_image,
-    rmsynth_3d_from_fits,
-)
 from rm_lite.tools_3d.rmclean import (
     RMClean3DResults,
     run_rmclean,
     run_rmclean_from_synth,
 )
 from rm_lite.tools_3d.rmsynth import (
+    _freq_arr_hz,
     _match_chunks_to_fdf,
+    _read_channel_planes,
+    _read_cube,
+    _read_image,
     rmsynth_3d,
+    rmsynth_3d_from_fits,
     target_chunk_mb_for_worker,
 )
 from rm_lite.utils import fitting as fitting_mod
@@ -1947,3 +1946,18 @@ def test_rmsynth_3d_from_fits_converts_to_zarr_on_request(qu_fits_cubes):
     np.testing.assert_array_equal(
         converted.fdf_dirty_cube.compute(), plain.fdf_dirty_cube.compute()
     )
+
+
+def test_rmsynth_3d_from_fits_names_the_io_extra_without_dafits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *args: None if name == "dafits" else find_spec(name, *args),
+    )
+    with pytest.raises(
+        ModuleNotFoundError, match=r"needs dafits: pip install 'rm-lite\[io\]'"
+    ):
+        rmsynth_3d_from_fits(tmp_path / "q.fits", tmp_path / "u.fits")

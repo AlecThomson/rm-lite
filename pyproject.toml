@@ -148,7 +148,6 @@ follow_imports = "skip"
 # dask.array's public API (map_blocks, to_delayed, from_delayed, block,
 # to_zarr, from_array, delayed) is largely untyped.
 module = [
-    "rm_lite.tools_3d.io",
     "rm_lite.tools_3d.rmsynth",
     "rm_lite.tools_3d.rmclean",
     "test_tools_3d_dask",
