@@ -625,7 +625,7 @@ wheels = [
 
 [[package]]
 name = "dafits"
-version = "3.1.0"
+version = "3.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "astropy" },
@@ -633,9 +633,9 @@ dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/40/57/456e4fe5788cbee5b3b66d845288ead9714967b7791686eabd1c9e056476/dafits-3.1.0.tar.gz", hash = "sha256:f12530385250aba2cdf21275cc0ddf35830f09bc16483fe028eb7e5e354483da", size = 775388, upload-time = "2026-12-17T06:35:12.122Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2a/4c/4f0c871ec81147ddbb7e53056475d5f40deaeddc25a15e3e39a110049125/dafits-3.2.0.tar.gz", hash = "sha256:291ca7995e695efaa46bb57ec21fce47e8e2bf80665c3eae678675021ccca5ac", size = 925218, upload-time = "2026-12-17T07:26:52.812Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d3/53/58db430765a4aa90b68d90e1975cac7c5f2a265ea00ea6c091e146ba3b81/dafits-3.1.0-py3-none-any.whl", hash = "sha256:b5bb887b2fd8cf77aa0e1804e453ff7007e23e6654798c4a95cf7d81d03d524a", size = 57653, upload-time = "2026-12-17T06:35:10.916Z" },
+    { url = "https://files.pythonhosted.org/packages/71/1e/b603c3a6b06fdf001fdf7130e53464c65e69706cc580e36d14366ae0a361/dafits-3.2.0-py3-none-any.whl", hash = "sha256:ef5274e1973a11e2e13b7ebdb11ff88e9c3ee526b4dd22d35e248305bdc6a259", size = 56480, upload-time = "2026-12-17T07:26:51.669Z" },
 ]
 
 [package.optional-dependencies]
@@ -2867,9 +2867,9 @@ io = [
 [package.metadata]
 requires-dist = [
     { name = "astropy", specifier = ">=6" },
-    { name = "dafits", extras = ["zarr"], marker = "extra == 'dev'", specifier = ">=3.1" },
-    { name = "dafits", extras = ["zarr"], marker = "extra == 'docs'", specifier = ">=3.1" },
-    { name = "dafits", extras = ["zarr"], marker = "extra == 'io'", specifier = ">=3.1" },
+    { name = "dafits", extras = ["zarr"], marker = "extra == 'dev'", specifier = ">=3.2" },
+    { name = "dafits", extras = ["zarr"], marker = "extra == 'docs'", specifier = ">=3.2" },
+    { name = "dafits", extras = ["zarr"], marker = "extra == 'io'", specifier = ">=3.2" },
     { name = "dask", extras = ["array"] },
     { name = "distributed", marker = "extra == 'dev'" },
     { name = "distributed", marker = "extra == 'docs'" },
