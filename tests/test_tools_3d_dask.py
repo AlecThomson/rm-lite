@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import importlib.util
 import logging
-import math
 import time
 import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+import dafits.zarr
 import dask.array as da
 import numpy as np
 import pytest
@@ -27,29 +28,18 @@ from rm_lite.tools_3d.rmclean import (
     run_rmclean_from_synth,
 )
 from rm_lite.tools_3d.rmsynth import (
+    _freq_arr_hz,
     _match_chunks_to_fdf,
-    fdf_spatial_chunk,
+    _read_channel_planes,
+    _read_cube,
+    _read_image,
     rmsynth_3d,
     rmsynth_3d_from_fits,
     target_chunk_mb_for_worker,
 )
 from rm_lite.utils import fitting as fitting_mod
 from rm_lite.utils.clean import RMCleanOptions, RMSynthArrays, rmclean
-from rm_lite.utils.dask_io import (
-    channel_chunk_size,
-    estimate_channel_noise_mad,
-    fits_cube_to_zarr,
-    freq_arr_hz_from_header,
-    read_cube_channel_chunks,
-    read_cube_dask,
-    read_fits_cube_channel_chunks,
-    read_fits_cube_dask,
-    read_zarr_cube_dask,
-    spatial_chunk_size,
-    tile_spatial_chunk,
-    write_zarr_group,
-    zarr_store_layout,
-)
+from rm_lite.utils.noise import estimate_channel_noise_mad
 from rm_lite.utils.synthesis import (
     FDFOptions,
     WeightType,
@@ -369,7 +359,7 @@ def test_write_zarr_group_shares_computation_across_arrays(
         threshold=CLEAN_THRESHOLD,
     )
 
-    write_zarr_group(
+    dafits.zarr.write_zarr_group(
         tmp_path / "shared_compute.zarr",
         {
             "fdf_clean": clean.clean_fdf_cube,
@@ -416,7 +406,7 @@ def test_zarr_round_trip(
         "fdf_resid": clean.resid_fdf_cube,
         "iter_count": clean.iter_count_map,
     }
-    write_zarr_group(store, arrays)
+    dafits.zarr.write_zarr_group(store, arrays)
 
     group = zarr.open(store)
     for name, array in arrays.items():
@@ -457,103 +447,6 @@ def test_rmclean_3d_multiscale_smoke(
     assert (iter_map > 0).any()
 
 
-def test_freq_arr_hz_from_header_reads_spectral_wcs():
-    header = Header()
-    header["NAXIS"] = 3
-    header["NAXIS1"] = 10
-    header["NAXIS2"] = 10
-    header["NAXIS3"] = 4
-    header["CTYPE3"] = "FREQ"
-    header["CRVAL3"] = 1.0e9
-    header["CDELT3"] = 1.0e6
-    header["CRPIX3"] = 1
-    header["CUNIT3"] = "Hz"
-
-    freq_arr_hz = freq_arr_hz_from_header(header, n_freq=4)
-
-    np.testing.assert_allclose(freq_arr_hz, [1.000e9, 1.001e9, 1.002e9, 1.003e9])
-
-
-def test_spatial_chunk_size_gives_full_width_bands_within_target():
-    cy, cx = spatial_chunk_size(
-        n_freq=100, ny=1000, nx=1000, itemsize=16, target_chunk_mb=32
-    )
-    # Full image width, so each channel's slice of a block is contiguous on disk.
-    assert cx == 1000
-    assert cy * cx * 100 * 16 <= 32 * 1024**2
-    # Clipped to image dims when the target budget exceeds the whole image.
-    assert spatial_chunk_size(
-        n_freq=10, ny=5, nx=5, itemsize=16, target_chunk_mb=1024
-    ) == (5, 5)
-    # Never below one row, even when a single band overshoots the target.
-    assert spatial_chunk_size(
-        n_freq=100, ny=50, nx=1000, itemsize=16, target_chunk_mb=1e-6
-    ) == (1, 1000)
-
-
-def test_tile_spatial_chunk_squares_up_within_the_read_band():
-    # Wide cube: rows are capped by the band, so the tile is as wide as the
-    # leftover area allows rather than square.
-    assert tile_spatial_chunk((1, 20000), 26, 20000) == (26, 741)
-    # Narrow cube: the band is deeper than the area needs, so the tile squares up.
-    assert tile_spatial_chunk((6, 2000), 268, 2000) == (113, 106)
-    # Never wider than the image, and never smaller than a single pixel.
-    assert tile_spatial_chunk((4, 4), 4, 3) == (4, 3)
-    assert tile_spatial_chunk((1, 1), 100, 100) == (1, 1)
-
-
-@pytest.mark.parametrize(
-    ("spatial_chunk", "band_rows", "nx"),
-    [((1, 19533), 27, 19533), ((6, 2000), 268, 2000), ((3, 97), 11, 97)],
-)
-def test_tile_spatial_chunk_keeps_the_area_it_was_given(spatial_chunk, band_rows, nx):
-    """The chunk was sized for a memory budget, so tiling must not grow it."""
-    cy, cx = tile_spatial_chunk(spatial_chunk, band_rows, nx)
-    assert cy * cx <= spatial_chunk[0] * spatial_chunk[1]
-
-
-def test_tile_spatial_chunk_spreads_the_width_evenly():
-    """A sliver of a last tile is stored at full width, so it is waste."""
-    # 200 in 139-wide tiles would store 278 columns to hold 200.
-    cy, cx = tile_spatial_chunk((97, 200), 2684, 200)
-    assert (cx, math.ceil(200 / cx) * cx) == (100, 200)
-    # The area the evening-up frees goes back into rows, not out the window.
-    assert cy * cx == 19400
-
-
-@pytest.mark.parametrize("n_freq", [36, 125, 288])
-@pytest.mark.parametrize("n_phi_double", [200, 1720, 6000])
-@pytest.mark.parametrize("ny", [64, 512, 2048, 20000])
-@pytest.mark.parametrize("nx", [64, 200, 1000, 20000, 40000])
-def test_zarr_layout_holds_at_every_cube_size(n_freq, n_phi_double, ny, nx):
-    """The layout has to stay legal and frugal across the whole size range."""
-    budget = fdf_spatial_chunk(n_phi_double, np.dtype("complex64"), 256, ny, nx)
-    (cy, cx), band_rows = zarr_store_layout(
-        n_freq=n_freq,
-        ny=ny,
-        nx=nx,
-        itemsize=4,
-        chunk_budget=budget,
-        target_chunk_mb=256,
-    )
-    shard_rows = min(ny, max(cy, band_rows - band_rows % cy))
-    shards = (n_freq, shard_rows, math.ceil(nx / cx) * cx)
-
-    assert cy * cx <= budget[0] * budget[1], "chunk outgrew its memory budget"
-    assert cy <= band_rows, "chunk spans more rows than one read band"
-    assert shard_rows % cy == 0, "shard holds a partial chunk"
-    assert shards[2] % cx == 0, "shard holds a partial chunk"
-    assert shards[2] - nx < cx, "shard pads the width by a whole tile"
-    # zarr rejects a shard that is not a whole multiple of its chunk.
-    zarr.create_array(
-        store={},
-        shape=(n_freq, ny, nx),
-        chunks=(n_freq, cy, cx),
-        shards=shards,
-        dtype="float32",
-    )
-
-
 @pytest.mark.parametrize(
     ("options", "factor"),
     [({}, 2.5), ({"per_pixel_rmsf": True}, 3.6), ({"debias": True}, 9.0)],
@@ -571,19 +464,6 @@ def test_worst_option_in_play_sets_the_target():
 def test_a_worker_splits_its_memory_between_its_threads():
     assert target_chunk_mb_for_worker(8192, 4) == pytest.approx(
         target_chunk_mb_for_worker(8192) / 4
-    )
-
-
-def test_channel_chunk_size_respects_target_and_bounds():
-    n_chan = channel_chunk_size(
-        n_freq=100, ny=500, nx=500, itemsize=4, target_chunk_mb=4
-    )
-    assert n_chan * 500 * 500 * 4 <= 4 * 1024**2
-    # Clipped to the spectral axis, and never below one channel.
-    assert channel_chunk_size(n_freq=7, ny=4, nx=4, itemsize=4, target_chunk_mb=99) == 7
-    assert (
-        channel_chunk_size(n_freq=7, ny=400, nx=400, itemsize=4, target_chunk_mb=1e-6)
-        == 1
     )
 
 
@@ -619,6 +499,22 @@ def test_estimate_channel_noise_mad_is_spatial_chunk_invariant(
         chunked(stokes_q, -1, -1), chunked(stokes_u, -1, -1)
     )
     np.testing.assert_array_equal(fine, coarse)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_estimate_channel_noise_mad_keeps_the_cube_precision(
+    dtype, chunked: Callable[..., da.Array]
+):
+    """A float32 cube gives float32 noise, so the weights stay float32 too."""
+    rng = np.random.default_rng(3)
+    stokes_q = rng.normal(0, 1, (6, 8, 8)).astype(dtype)
+    stokes_u = rng.normal(0, 1, (6, 8, 8)).astype(dtype)
+
+    noise = estimate_channel_noise_mad(
+        chunked(stokes_q, -1, -1), chunked(stokes_u, -1, -1)
+    )
+
+    assert noise.dtype == dtype
 
 
 def test_estimate_channel_noise_mad_shape_mismatch_raises(
@@ -1165,83 +1061,500 @@ def test_lam_sq_0_option_is_validated():
             FDFOptions(lam_sq_0_m2=bad)
 
 
+def test_channel_noise_warns_on_spatially_chunked_input(
+    caplog, chunked: Callable[..., da.Array]
+):
+    """Spatially chunked input still works, but says it is gathering the cube."""
+    rng = np.random.default_rng(2025)
+    stokes_q = rng.normal(0, 1, (4, 8, 8))
+    stokes_u = rng.normal(0, 1, (4, 8, 8))
+
+    with caplog.at_level("WARNING"):
+        estimate_channel_noise_mad(chunked(stokes_q, 4, 4), chunked(stokes_u, 4, 4))
+
+    assert "whole image planes" in caplog.text
+
+
+def test_rmsynth_3d_output_chunks_meet_the_target_chunk_size(
+    chunked: Callable[..., da.Array],
+):
+    """Spatial chunks shrink until an FDF chunk fits `target_chunk_mb`."""
+    rng = np.random.default_rng(2025)
+    n_freq, ny, nx = 128, 64, 32
+    freq_arr_hz = np.linspace(8.0e8, 1.0e9, n_freq)
+    stokes_q = rng.normal(0, 1, (n_freq, ny, nx))
+    stokes_u = rng.normal(0, 1, (n_freq, ny, nx))
+    target_chunk_mb = 0.25
+
+    synth = rmsynth_3d(
+        chunked(stokes_q, 32, nx),
+        chunked(stokes_u, 32, nx),
+        freq_arr_hz,
+        phi_max_radm2=100.0,
+        d_phi_radm2=2.0,
+        per_pixel_rmsf=True,
+        target_chunk_mb=target_chunk_mb,
+    )
+
+    assert synth.rmsf_cube is not None
+    for cube in (synth.fdf_dirty_cube, synth.rmsf_cube):
+        chunk_bytes = np.prod(cube.chunksize) * cube.dtype.itemsize
+        assert chunk_bytes <= target_chunk_mb * 1024**2
+    # Rows are given up first, so a chunk is still one contiguous read.
+    assert synth.fdf_dirty_cube.chunksize[2] == nx
+    # And the result is unchanged by the rechunking.
+    np.testing.assert_allclose(
+        synth.fdf_dirty_cube.compute(),
+        rmsynth_3d(
+            chunked(stokes_q, 1, nx),
+            chunked(stokes_u, 1, nx),
+            freq_arr_hz,
+            phi_max_radm2=100.0,
+            d_phi_radm2=2.0,
+        ).fdf_dirty_cube.compute(),
+    )
+
+
+@pytest.mark.parametrize(
+    ("in_dtype", "out_dtype"),
+    [(np.float32, np.complex64), (np.float64, np.complex128)],
+)
+def test_rmsynth_3d_follows_the_input_precision(
+    in_dtype, out_dtype, chunked: Callable[..., da.Array]
+):
+    """Single-precision cubes give a single-precision FDF, RMSF and CLEAN."""
+    rng = np.random.default_rng(2025)
+    n_freq, ny, nx = 64, 8, 8
+    freq_arr_hz = np.linspace(8.0e8, 1.0e9, n_freq)
+    stokes_q = rng.normal(0, 1, (n_freq, ny, nx)).astype(in_dtype)
+    stokes_u = rng.normal(0, 1, (n_freq, ny, nx)).astype(in_dtype)
+
+    synth = rmsynth_3d(
+        chunked(stokes_q, 4, nx),
+        chunked(stokes_u, 4, nx),
+        freq_arr_hz,
+        phi_max_radm2=100.0,
+        d_phi_radm2=2.0,
+        per_pixel_rmsf=True,
+    )
+    clean = run_rmclean_from_synth(synth)
+
+    assert synth.rmsf_cube is not None
+    # Both what dask is told and what the blocks actually produce.
+    for cube in (synth.fdf_dirty_cube, synth.rmsf_cube, clean.clean_fdf_cube):
+        assert cube.dtype == out_dtype
+        assert cube.compute().dtype == out_dtype
+    assert synth.rmsf_arr.dtype == out_dtype
+
+
+def test_rmclean_3d_builds_the_rmsf_in_its_own_task(
+    synthetic_cube: SyntheticCube, chunked: Callable[..., da.Array]
+):
+    """Building the RMSF inside CLEAN must match reading it from a cube."""
+    q_dask = chunked(synthetic_cube.stokes_q, 3, 4)
+    u_dask = chunked(synthetic_cube.stokes_u, 3, 4)
+    noise = np.linspace(1e-3, 3e-3, synthetic_cube.freq_arr_hz.size)
+    weight = np.broadcast_to(noise[:, None, None], synthetic_cube.stokes_q.shape).copy()
+
+    synth = rmsynth_3d(
+        q_dask,
+        u_dask,
+        synthetic_cube.freq_arr_hz,
+        weight_arr=da.from_array(weight, chunks=(-1, 3, 4)),
+        d_phi_radm2=D_PHI_RADM2,
+        per_pixel_rmsf=True,
+    )
+    assert synth.per_pixel_rmsf is not None
+    assert synth.rmsf_cube is not None
+
+    fused = run_rmclean(
+        synth.fdf_dirty_cube,
+        synth.rmsf_arr,
+        synth.phi_arr_radm2,
+        synth.phi_double_arr_radm2,
+        synth.fwhm_rmsf_radm2,
+        mask=MASK_THRESHOLD,
+        threshold=CLEAN_THRESHOLD,
+        per_pixel_rmsf=synth.per_pixel_rmsf,
+    )
+    # The RMSF is built inside the CLEAN task, so it is not a graph layer.
+    assert not any(
+        "_rmsf_on_block" in str(key) for key in fused.clean_fdf_cube.__dask_graph__()
+    )
+
+    from_cube = run_rmclean(
+        synth.fdf_dirty_cube,
+        synth.rmsf_cube,
+        synth.phi_arr_radm2,
+        synth.phi_double_arr_radm2,
+        synth.fwhm_rmsf_radm2,
+        mask=MASK_THRESHOLD,
+        threshold=CLEAN_THRESHOLD,
+    )
+    np.testing.assert_allclose(
+        fused.clean_fdf_cube.compute(), from_cube.clean_fdf_cube.compute()
+    )
+
+
+def test_rmsynth_3d_narrows_a_cube_too_wide_for_one_row():
+    """A cube whose row alone busts the target is split across its width too."""
+    dtype = np.dtype(np.complex64)
+    wide = da.zeros((100, 8, 4000), chunks=(-1, 8, 4000), dtype=np.float32)
+    narrow = da.zeros((100, 64, 32), chunks=(-1, 64, 32), dtype=np.float32)
+
+    kept, _ = _match_chunks_to_fdf(narrow, narrow, 1000, dtype, target_chunk_mb=1.0)
+    assert kept.chunksize[2] == 32
+
+    split, _ = _match_chunks_to_fdf(wide, wide, 1000, dtype, target_chunk_mb=1.0)
+    assert split.chunksize[2] < 4000
+    assert 1000 * np.prod(split.chunksize[1:]) * dtype.itemsize <= 1024**2
+
+
+def test_rmsynth_3d_keeps_chunks_when_the_fdf_is_no_bigger(
+    chunked: Callable[..., da.Array],
+):
+    """Coarse chunks survive when the output is no larger than the input."""
+    rng = np.random.default_rng(2025)
+    n_freq, ny, nx = 400, 8, 8
+    freq_arr_hz = np.linspace(8.0e8, 1.4e9, n_freq)
+    q_dask = chunked(rng.normal(0, 1, (n_freq, ny, nx)), 4, nx)
+    u_dask = chunked(rng.normal(0, 1, (n_freq, ny, nx)), 4, nx)
+
+    synth = rmsynth_3d(q_dask, u_dask, freq_arr_hz, d_phi_radm2=200.0)
+
+    assert synth.fdf_dirty_cube.chunksize[1] == 4
+
+
+def test_shared_rmsf_is_what_the_per_pixel_cube_holds(
+    synthetic_cube: SyntheticCube, chunked: Callable[..., da.Array]
+):
+    """Every pixel of the per-pixel cube is the shared RMSF."""
+    q_dask = chunked(synthetic_cube.stokes_q, 3, 4)
+    u_dask = chunked(synthetic_cube.stokes_u, 3, 4)
+
+    default = rmsynth_3d(
+        q_dask, u_dask, synthetic_cube.freq_arr_hz, d_phi_radm2=D_PHI_RADM2
+    )
+    assert default.rmsf_cube is None
+    assert default.rmsf_arr.shape == default.phi_double_arr_radm2.shape
+
+    per_pixel = rmsynth_3d(
+        q_dask,
+        u_dask,
+        synthetic_cube.freq_arr_hz,
+        d_phi_radm2=D_PHI_RADM2,
+        per_pixel_rmsf=True,
+    )
+    cube = require(per_pixel.rmsf_cube).compute()
+    ny, nx = synthetic_cube.rm_map.shape
+    assert cube.shape == (default.phi_double_arr_radm2.size, ny, nx)
+    # atol, not exact: finufft splits a batched multithreaded type-3 differently
+    # from a single transform.
+    for j in range(ny):
+        for i in range(nx):
+            np.testing.assert_allclose(cube[:, j, i], default.rmsf_arr, atol=1e-12)
+
+
+def test_rmsynth_3d_fits_the_shared_rmsf(
+    synthetic_cube: SyntheticCube, chunked: Callable[..., da.Array]
+):
+    """`do_fit_rmsf` swaps the analytic FWHM for a fit to `rmsf_arr`."""
+    q_dask = chunked(synthetic_cube.stokes_q, 3, 4)
+    u_dask = chunked(synthetic_cube.stokes_u, 3, 4)
+    analytic = rmsynth_3d(
+        q_dask, u_dask, synthetic_cube.freq_arr_hz, d_phi_radm2=D_PHI_RADM2
+    )
+    fitted = rmsynth_3d(
+        q_dask,
+        u_dask,
+        synthetic_cube.freq_arr_hz,
+        d_phi_radm2=D_PHI_RADM2,
+        do_fit_rmsf=True,
+        rmsf_fitting_size=1.0,
+    )
+    lambda_sq_range = np.ptp(analytic.lambda_sq_arr_m2)
+    assert analytic.fwhm_rmsf_radm2 == 3.8 / lambda_sq_range
+    expected = fitting_mod.fit_rmsf(
+        np.abs(fitted.rmsf_arr),
+        fitted.phi_double_arr_radm2,
+        analytic.fwhm_rmsf_radm2,
+        fitting_size=1.0,
+    )
+    assert np.isclose(fitted.fwhm_rmsf_radm2, expected)
+    assert fitted.fwhm_rmsf_radm2 != analytic.fwhm_rmsf_radm2
+
+
+@pytest.mark.filterwarnings("ignore: All channels masked")
+def test_rmclean_agrees_between_shared_and_per_pixel_rmsf(
+    synthetic_cube: SyntheticCube,
+    chunked: Callable[..., da.Array],
+):
+    """One shared spectrum cleans exactly as a cube of copies of it."""
+    q_dask = chunked(synthetic_cube.stokes_q, 3, 4)
+    u_dask = chunked(synthetic_cube.stokes_u, 3, 4)
+    synth = rmsynth_3d(
+        q_dask,
+        u_dask,
+        synthetic_cube.freq_arr_hz,
+        d_phi_radm2=D_PHI_RADM2,
+        per_pixel_rmsf=True,
+    )
+    common = (
+        synth.phi_arr_radm2,
+        synth.phi_double_arr_radm2,
+        synth.fwhm_rmsf_radm2,
+    )
+    shared = run_rmclean(
+        synth.fdf_dirty_cube,
+        synth.rmsf_arr,
+        *common,
+        mask=MASK_THRESHOLD,
+        threshold=CLEAN_THRESHOLD,
+    )
+    per_pixel = run_rmclean(
+        synth.fdf_dirty_cube,
+        require(synth.rmsf_cube),
+        *common,
+        mask=MASK_THRESHOLD,
+        threshold=CLEAN_THRESHOLD,
+    )
+    shared_fdf, per_pixel_fdf = compute(shared.clean_fdf_cube, per_pixel.clean_fdf_cube)
+    np.testing.assert_allclose(shared_fdf, per_pixel_fdf, atol=1e-10)
+
+
+def test_rmclean_rejects_an_rmsf_it_cannot_use(
+    synthetic_cube: SyntheticCube, chunked: Callable[..., da.Array]
+):
+    """Only a shared spectrum or a matching per-pixel cube make sense."""
+    q_dask = chunked(synthetic_cube.stokes_q, 3, 4)
+    u_dask = chunked(synthetic_cube.stokes_u, 3, 4)
+    synth = rmsynth_3d(
+        q_dask,
+        u_dask,
+        synthetic_cube.freq_arr_hz,
+        d_phi_radm2=D_PHI_RADM2,
+        per_pixel_rmsf=True,
+    )
+    rmsf_cube = require(synth.rmsf_cube)
+
+    def clean_with(rmsf):
+        return run_rmclean(
+            synth.fdf_dirty_cube,
+            rmsf,
+            synth.phi_arr_radm2,
+            synth.phi_double_arr_radm2,
+            synth.fwhm_rmsf_radm2,
+            mask=MASK_THRESHOLD,
+            threshold=CLEAN_THRESHOLD,
+        )
+
+    # Neither one spectrum nor a cube.
+    with pytest.raises(ValueError, match="must be 1D"):
+        clean_with(synth.rmsf_arr[:, np.newaxis])
+
+    # A computed cube: the right shape, but the blocks have to stay lazy.
+    with pytest.raises(TypeError, match="must be a dask array"):
+        clean_with(rmsf_cube.compute())
+
+    # Chunked differently from the FDF, so block N of each would be different
+    # pixels.
+    with pytest.raises(ValueError, match="identical .*spatial chunking"):
+        clean_with(rmsf_cube.rechunk({1: 1, 2: 1}))
+
+    # Split along Faraday depth: CLEAN indexes the RMSF by the FDF's block index, so
+    # each block would silently get the first depth chunk rather than the spectrum.
+    with pytest.raises(ValueError, match="per-pixel rmsf must be chunked spatially"):
+        clean_with(rmsf_cube.rechunk({0: 1}))
+
+
+def partly_covered_cube(coverage: tuple[float, ...] = (1.0, 0.5, 0.1)):
+    """Q/U whose columns the band only partly covers, as a mosaic edge does."""
+    rng = np.random.default_rng(1234)
+    n_freq, ny = 64, 3
+    freq_arr_hz = np.linspace(0.9e9, 1.4e9, n_freq)
+    sigma = 1e-3
+    shape = (n_freq, ny, len(coverage))
+    stokes_q = rng.normal(0, sigma, shape)
+    stokes_u = rng.normal(0, sigma, shape)
+    for index, fraction in enumerate(coverage):
+        stokes_q[int(fraction * n_freq) :, :, index] = np.nan
+        stokes_u[int(fraction * n_freq) :, :, index] = np.nan
+    return freq_arr_hz, stokes_q, stokes_u, sigma
+
+
+@pytest.mark.filterwarnings("ignore: All channels masked")
+@pytest.mark.parametrize("per_pixel_weights", [False, True])
+def test_noise_map_follows_each_pixels_channel_coverage(
+    chunked: Callable[..., da.Array], per_pixel_weights: bool
+):
+    """A pixel the band only partly covers has a noisier FDF, and must say so.
+
+    `rmsynth_nufft` normalises each pixel by the sum of its own unblanked
+    channels' weights, so summing over every channel instead understates the
+    noise by sqrt(n_channels / n_kept) -- enough to turn an SNR-scaled CLEAN
+    mask into a few sigma at a mosaic's edge.
+    """
+    coverage = (1.0, 0.5, 0.1)
+    freq_arr_hz, stokes_q, stokes_u, sigma = partly_covered_cube(coverage)
+    # Both of the ways a caller supplies noise: one spectrum for the cube, or a
+    # noise cube per pixel. The blanking is what matters, so both must track it.
+    weight_arr: da.Array | NDArray[np.float64] = (
+        chunked(np.full(stokes_q.shape, 1.0 / sigma**2), 3, 2)
+        if per_pixel_weights
+        else np.full(stokes_q.shape[0], 1.0 / sigma**2)
+    )
+
+    synth = rmsynth_3d(
+        chunked(stokes_q, 3, 2),
+        chunked(stokes_u, 3, 2),
+        freq_arr_hz,
+        weight_arr=weight_arr,
+        d_phi_radm2=D_PHI_RADM2,
+    )
+    noise_map, fdf = compute(
+        synth.theoretical_noise.fdf_error_noise, synth.fdf_dirty_cube
+    )
+    assert noise_map.shape == stokes_q.shape[1:]
+
+    n_kept = np.isfinite(stokes_q).sum(axis=0)
+    for index, fraction in enumerate(coverage):
+        # Equal weights, so the pixel's noise is sigma over root its own channels.
+        np.testing.assert_allclose(
+            noise_map[:, index], sigma / np.sqrt(n_kept[:, index]), rtol=1e-6
+        )
+        # And that is the scatter the FDF really has. Loose: a pixel down to a
+        # tenth of the band has few enough channels to be a noisy estimate of
+        # its own noise.
+        column = fdf[:, :, index]
+        measured = np.nanstd(np.concatenate([column.real.ravel(), column.imag.ravel()]))
+        np.testing.assert_allclose(noise_map[:, index], measured, rtol=0.3)
+        if fraction < 1.0:
+            assert (noise_map[:, index] > noise_map[:, 0]).all()
+
+
+def test_rmsynth_3d_rejects_mismatched_stokes_shapes():
+    freq_arr_hz = np.linspace(1.0e9, 1.4e9, 8)
+    stokes_q = da.zeros((8, 4, 4), chunks=(8, 2, 2))
+    stokes_u = da.zeros((8, 4, 5), chunks=(8, 2, 2))
+
+    with pytest.raises(ValueError, match="same shape"):
+        rmsynth_3d(stokes_q, stokes_u, freq_arr_hz, d_phi_radm2=D_PHI_RADM2)
+
+
+def test_rmsynth_3d_rejects_mismatched_stokes_chunking():
+    # Same shape, different blocks: `map_blocks` would silently pair up
+    # mismatched pixels, so this is caught before any of it is built.
+    freq_arr_hz = np.linspace(1.0e9, 1.4e9, 8)
+    stokes_q = da.zeros((8, 4, 4), chunks=(8, 2, 2))
+    stokes_u = da.zeros((8, 4, 4), chunks=(8, 4, 4))
+
+    with pytest.raises(ValueError, match="identical chunking"):
+        rmsynth_3d(stokes_q, stokes_u, freq_arr_hz, d_phi_radm2=D_PHI_RADM2)
+
+
+@pytest.mark.filterwarnings("ignore: All channels masked")
+def test_run_rmclean_passes_the_loop_options_on(
+    synthetic_cube: SyntheticCube,
+    chunked: Callable[..., da.Array],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """cycle_factor, noise_samples and clark reach the minor loop of every block"""
+    seen: list[clean_mod.MinorLoopBatchOptions] = []
+    real = clean_mod.minor_loop_batch
+
+    def spy(
+        arrays: clean_mod.MinorLoopBatchArrays, options: clean_mod.MinorLoopBatchOptions
+    ) -> clean_mod.MinorLoopBatchResults:
+        seen.append(options)
+        result: clean_mod.MinorLoopBatchResults = real(arrays, options)
+        return result
+
+    monkeypatch.setattr(clean_mod, "minor_loop_batch", spy)
+    synth = rmsynth_3d(
+        chunked(synthetic_cube.stokes_q, 3, 4),
+        chunked(synthetic_cube.stokes_u, 3, 4),
+        synthetic_cube.freq_arr_hz,
+        d_phi_radm2=D_PHI_RADM2,
+    )
+    clean_results = run_rmclean(
+        synth.fdf_dirty_cube,
+        synth.rmsf_arr,
+        synth.phi_arr_radm2,
+        synth.phi_double_arr_radm2,
+        synth.fwhm_rmsf_radm2,
+        mask=MASK_THRESHOLD,
+        threshold=CLEAN_THRESHOLD,
+        fdf_noise=CLEAN_THRESHOLD,
+        cycle_factor=0.2,
+        noise_samples=64,
+        clark=False,
+    )
+    clean_results.model_fdf_cube.compute(scheduler="synchronous")
+    assert seen
+    for options in seen:
+        assert (options.cycle_factor, options.noise_samples, options.clark) == (
+            0.2,
+            64,
+            False,
+        )
+
+
+def test_freq_arr_hz_reads_the_spectral_wcs():
+    header = Header()
+    header["NAXIS"] = 3
+    header["NAXIS1"] = 10
+    header["NAXIS2"] = 10
+    header["NAXIS3"] = 4
+    header["CTYPE3"] = "FREQ"
+    header["CRVAL3"] = 1.0e9
+    header["CDELT3"] = 1.0e6
+    header["CRPIX3"] = 1
+    header["CUNIT3"] = "Hz"
+
+    freq_arr_hz = _freq_arr_hz(header, n_freq=4)
+
+    np.testing.assert_allclose(freq_arr_hz, [1.000e9, 1.001e9, 1.002e9, 1.003e9])
+
+
 def write_cube(path, data: NDArray[np.float64]) -> None:
     """Write a cube to FITS in FITS-native big-endian float32."""
     fits.PrimaryHDU(data.astype(">f4")).writeto(path, overwrite=True)
 
 
-def memmap_read(path, y0: int, y1: int) -> NDArray[np.float32]:
-    """The pre-fix reader: squeeze a memmap and slice out a spatial block."""
-    with fits.open(path, memmap=True) as hdul:
-        return np.array(np.squeeze(hdul[0].data)[:, y0:y1, :])
+def read_in_bands(path: Path, rows: int) -> da.Array:
+    """A cube read in full-width bands of `rows` rows, all channels."""
+    n_freq, _, nx = (size for size in fits.getdata(path).shape if size != 1)
+    return _read_cube(path, (n_freq, rows, nx))
 
 
-@pytest.mark.parametrize("degenerate_axis", [False, True])
-def test_read_fits_cube_dask_matches_memmap_read(tmp_path, degenerate_axis: bool):
-    """New section-based reader is bit-identical to the old memmap path."""
-    rng = np.random.default_rng(2025)
-    n_freq, ny, nx = 6, 13, 5
-    cube = rng.normal(0, 1, (n_freq, ny, nx))
-    path = tmp_path / "cube.fits"
-    write_cube(path, cube[np.newaxis] if degenerate_axis else cube)
-
-    # A band height of 4 leaves a short final band (13 % 4 == 1).
-    target_chunk_mb = n_freq * 4 * nx * 4 / 1024**2
-    arr, _ = read_fits_cube_dask(path, target_chunk_mb=target_chunk_mb)
-
-    assert arr.chunks[1] == (4, 4, 4, 1)
-    np.testing.assert_array_equal(arr.compute(), memmap_read(path, 0, ny))
+def read_in_planes(path: Path, many: bool) -> da.Array:
+    """A cube read one channel plane per block, or in one block."""
+    return _read_channel_planes(path, 1e-9 if many else 256)
 
 
-def test_read_fits_cube_dask_single_row_bands(tmp_path):
-    """A one-row band (cy == 1) survives rather than being squeezed away."""
-    rng = np.random.default_rng(2025)
-    cube = rng.normal(0, 1, (4, 3, 5))
-    path = tmp_path / "cube.fits"
-    write_cube(path, cube[np.newaxis])
-
-    arr, _ = read_fits_cube_dask(path, target_chunk_mb=1e-9)
-
-    assert arr.chunks == ((4,), (1, 1, 1), (5,))
-    np.testing.assert_array_equal(arr.compute(), memmap_read(path, 0, 3))
-
-
-def test_read_fits_cube_dask_has_no_astype_layer(tmp_path):
-    """Blocks come back native-endian, so dask inserts no astype layer."""
-    rng = np.random.default_rng(2025)
-    path = tmp_path / "cube.fits"
-    write_cube(path, rng.normal(0, 1, (4, 8, 5)))
-
-    arr, _ = read_fits_cube_dask(path, target_chunk_mb=1e-9)
-
-    assert arr.dtype.byteorder in ("=", "|")
-    assert arr.dtype == np.float32
-    prefixes = {str(key[0]).split("-")[0] for key in arr.__dask_graph__()}
-    assert not any("astype" in prefix for prefix in prefixes), prefixes
-
-
-@pytest.mark.parametrize("reader", [read_fits_cube_dask, read_fits_cube_channel_chunks])
+@pytest.mark.parametrize(
+    "reader",
+    [lambda path, many: read_in_bands(path, 1 if many else 64), read_in_planes],
+    ids=["spatial", "channel"],
+)
 def test_readers_emit_one_graph_layer_whatever_the_block_count(tmp_path, reader):
     """The whole block grid is one layer, not a layer per block plus a concatenate."""
     rng = np.random.default_rng(2025)
     path = tmp_path / "cube.fits"
     write_cube(path, rng.normal(0, 1, (8, 64, 4)))
 
-    one_block, _ = reader(path, target_chunk_mb=1e3)
-    many_blocks, _ = reader(path, target_chunk_mb=1e-9)
+    one_block = reader(path, False)
+    many_blocks = reader(path, True)
 
     assert many_blocks.npartitions > one_block.npartitions
     assert len(one_block.dask.layers) == 1
     assert len(many_blocks.dask.layers) == 1
 
 
-def rmclean_graph(
-    path, rows: int, n_freq: int, nx: int
-) -> tuple[float, RMClean3DResults]:
+def rmclean_graph(path, rows: int) -> tuple[float, RMClean3DResults]:
     """Build the RM-CLEAN graph over a cube read in `rows`-tall bands, and time it."""
     n_phi = 5
-    target_chunk_mb = rows * n_freq * nx * 4 / 1024**2
-    cube, _ = read_fits_cube_dask(path, target_chunk_mb=target_chunk_mb)
+    cube = read_in_bands(path, rows)
     fdf_dirty_cube = da.map_blocks(
         lambda block: block.astype(np.complex128)[:n_phi],
         cube,
@@ -1270,13 +1583,13 @@ def test_rmclean_graph_build_stays_linear_in_chunk_count(tmp_path):
     def best_of(rows: int) -> float:
         # Min over repeats: a loaded runner inflates individual builds, but
         # nothing makes one spuriously fast.
-        return min(rmclean_graph(path, rows, n_freq, nx)[0] for _ in range(5))
+        return min(rmclean_graph(path, rows)[0] for _ in range(5))
 
     coarse_time = best_of(16)
     fine_time = best_of(4)
 
-    _, coarse = rmclean_graph(path, 16, n_freq, nx)
-    _, fine = rmclean_graph(path, 4, n_freq, nx)
+    _, coarse = rmclean_graph(path, 16)
+    _, fine = rmclean_graph(path, 4)
     assert fine.clean_fdf_cube.npartitions == 4 * coarse.clean_fdf_cube.npartitions
     # Layers stay flat; only the number of tasks in them grows.
     assert len(fine.clean_fdf_cube.dask.layers) == len(
@@ -1286,22 +1599,6 @@ def test_rmclean_graph_build_stays_linear_in_chunk_count(tmp_path):
     # per-layer version came in around 15x). 8x splits them on a log scale, so
     # a busy runner stays under it and a quadratic build cannot.
     assert fine_time < 8 * coarse_time, (coarse_time, fine_time)
-
-
-def test_read_fits_cube_channel_chunks_matches_spatial_read(tmp_path):
-    """Channel-chunked reader returns the same cube, chunked along frequency."""
-    rng = np.random.default_rng(2025)
-    n_freq, ny, nx = 7, 6, 5
-    path = tmp_path / "cube.fits"
-    write_cube(path, rng.normal(0, 1, (n_freq, ny, nx))[np.newaxis])
-
-    spatial, _ = read_fits_cube_dask(path)
-    channels, _ = read_fits_cube_channel_chunks(
-        path, target_chunk_mb=2 * ny * nx * 4 / 1024**2
-    )
-
-    assert channels.chunks == ((2, 2, 2, 1), (ny,), (nx,))
-    np.testing.assert_array_equal(channels.compute(), spatial.compute())
 
 
 # (n_freq, ny, nx) of the squeezed cube used by the degenerate-axis matrix.
@@ -1319,16 +1616,14 @@ DEGENERATE_SHAPES = {
 
 @pytest.mark.parametrize(
     "reader",
-    [read_fits_cube_dask, read_fits_cube_channel_chunks],
+    [lambda path, many: read_in_bands(path, 1 if many else DEGEN_NY), read_in_planes],
     ids=["spatial", "channel"],
 )
-@pytest.mark.parametrize(
-    "target_chunk_mb", [1e-9, 256], ids=["many-chunks", "one-chunk"]
-)
+@pytest.mark.parametrize("many", [True, False], ids=["many-chunks", "one-chunk"])
 @pytest.mark.parametrize(
     "disk_shape", list(DEGENERATE_SHAPES.values()), ids=list(DEGENERATE_SHAPES)
 )
-def test_readers_drop_degenerate_axes(tmp_path, reader, target_chunk_mb, disk_shape):
+def test_readers_drop_degenerate_axes(tmp_path, reader, many: bool, disk_shape):
     """Both readers return the squeezed cube whatever the degenerate-axis layout."""
     expected = np.arange(DEGEN_NF * DEGEN_NY * DEGEN_NX, dtype=">f4").reshape(
         DEGEN_NF, DEGEN_NY, DEGEN_NX
@@ -1336,18 +1631,18 @@ def test_readers_drop_degenerate_axes(tmp_path, reader, target_chunk_mb, disk_sh
     path = tmp_path / "cube.fits"
     fits.PrimaryHDU(expected.reshape(disk_shape)).writeto(path)
 
-    arr, _ = reader(path, target_chunk_mb=target_chunk_mb)
+    arr = reader(path, many)
 
     assert arr.shape == (DEGEN_NF, DEGEN_NY, DEGEN_NX)
     # Both halves of the matrix have to bite: one block for the big target,
     # many for the small one.
-    assert (int(np.prod(arr.numblocks)) == 1) == (target_chunk_mb == 256)
+    assert (int(np.prod(arr.numblocks)) == 1) != many
     np.testing.assert_array_equal(arr.compute(), expected)
 
 
 @pytest.mark.parametrize("dtype", [">f4", ">f8", ">i2"])
 def test_readers_agree_byte_for_byte_across_dtypes(tmp_path, dtype: str):
-    """Each on-disk dtype survives the read natively, and both readers agree."""
+    """Each on-disk dtype reads back natively, with no astype layer, in both readers."""
     expected = (
         np.arange(DEGEN_NF * DEGEN_NY * DEGEN_NX)
         .reshape(DEGEN_NF, DEGEN_NY, DEGEN_NX)
@@ -1356,10 +1651,12 @@ def test_readers_agree_byte_for_byte_across_dtypes(tmp_path, dtype: str):
     path = tmp_path / "cube.fits"
     fits.PrimaryHDU(expected.reshape(DEGEN_NF, 1, DEGEN_NY, DEGEN_NX)).writeto(path)
 
-    spatial, _ = read_fits_cube_dask(path, target_chunk_mb=1e-9)
-    channels, _ = read_fits_cube_channel_chunks(path, target_chunk_mb=1e-9)
+    spatial = read_in_bands(path, 1)
+    channels = read_in_planes(path, True)
 
     assert spatial.dtype == np.dtype(dtype).newbyteorder("=")
+    prefixes = {str(key[0]).split("-")[0] for key in spatial.__dask_graph__()}
+    assert not any("astype" in prefix for prefix in prefixes), prefixes
     np.testing.assert_array_equal(spatial.compute(), expected)
     np.testing.assert_array_equal(channels.compute(), spatial.compute())
 
@@ -1377,68 +1674,6 @@ def qu_fits_cubes(
             ("i", np.ones_like(synthetic_cube.stokes_q)),
         )
     }
-
-
-@pytest.mark.parametrize("shard_rows", [None, 4])
-def test_fits_cube_to_zarr_round_trips(qu_fits_cubes, tmp_path, shard_rows):
-    """A store must hold the cube it was written from, sharded or not."""
-    store = fits_cube_to_zarr(
-        qu_fits_cubes["q"],
-        tmp_path / "q.zarr",
-        spatial_chunk=(1, 4),
-        shard_rows=shard_rows,
-    )
-    from_fits, header = read_fits_cube_dask(qu_fits_cubes["q"], spatial_chunk=(1, 4))
-    from_zarr, zarr_header = read_cube_dask(store)
-
-    np.testing.assert_array_equal(from_zarr.compute(), from_fits.compute())
-    assert from_zarr.chunksize == from_fits.chunksize
-    assert zarr_header["CTYPE3"] == header["CTYPE3"]
-
-
-def test_fits_cube_to_zarr_tiles_are_readable_a_region_at_a_time(
-    qu_fits_cubes, tmp_path
-):
-    """A tiled store must read a sub-region without gathering whole rows."""
-    store = fits_cube_to_zarr(
-        qu_fits_cubes["q"], tmp_path / "q.zarr", spatial_chunk=(2, 2), shard_rows=4
-    )
-    cube, _ = read_cube_dask(store)
-    reference, _ = read_fits_cube_dask(qu_fits_cubes["q"])
-
-    assert cube.chunksize[1:] == (2, 2)
-    np.testing.assert_array_equal(
-        cube[:, 1:3, 1:3].compute(), reference[:, 1:3, 1:3].compute()
-    )
-
-
-def test_rmsynth_3d_from_fits_converts_to_zarr_on_request(qu_fits_cubes):
-    """Converting first must not change the answer, only where it is read from."""
-    plain = rmsynth_3d_from_fits(
-        qu_fits_cubes["q"],
-        qu_fits_cubes["u"],
-        stokes_i_file=qu_fits_cubes["i"],
-        stokes_i_snr_cut=None,
-        d_phi_radm2=D_PHI_RADM2,
-        phi_max_radm2=150.0,
-    )
-    converted = rmsynth_3d_from_fits(
-        qu_fits_cubes["q"],
-        qu_fits_cubes["u"],
-        stokes_i_file=qu_fits_cubes["i"],
-        stokes_i_snr_cut=None,
-        d_phi_radm2=D_PHI_RADM2,
-        phi_max_radm2=150.0,
-        convert_to_zarr=True,
-    )
-
-    # Named after the cube it came from, so two cubes cannot collide.
-    assert qu_fits_cubes["q"].with_suffix(".zarr").is_dir()
-    assert qu_fits_cubes["u"].with_suffix(".zarr").is_dir()
-    assert converted.fdf_dirty_cube.chunksize == plain.fdf_dirty_cube.chunksize
-    np.testing.assert_array_equal(
-        converted.fdf_dirty_cube.compute(), plain.fdf_dirty_cube.compute()
-    )
 
 
 def test_rmsynth_3d_from_fits_reads_at_the_final_chunking(
@@ -1597,12 +1832,9 @@ def test_channel_noise_from_channel_chunks_matches_whole_cube(
     write_cube(q_path, stokes_q)
     write_cube(u_path, stokes_u)
 
-    q_chunked, _ = read_fits_cube_channel_chunks(
-        q_path, target_chunk_mb=2 * ny * nx * 4 / 1024**2
-    )
-    u_chunked, _ = read_fits_cube_channel_chunks(
-        u_path, target_chunk_mb=2 * ny * nx * 4 / 1024**2
-    )
+    q_chunked = _read_channel_planes(q_path, 2 * ny * nx * 4 / 1024**2)
+    u_chunked = _read_channel_planes(u_path, 2 * ny * nx * 4 / 1024**2)
+    assert q_chunked.chunks[0] == (2, 2, 2, 2)
     chunked_noise = estimate_channel_noise_mad(q_chunked, u_chunked)
 
     whole_cube_noise = estimate_channel_noise_mad(
@@ -1612,362 +1844,13 @@ def test_channel_noise_from_channel_chunks_matches_whole_cube(
     np.testing.assert_allclose(chunked_noise, whole_cube_noise, rtol=1e-6)
 
 
-def test_channel_noise_warns_on_spatially_chunked_input(
-    caplog, chunked: Callable[..., da.Array]
-):
-    """Spatially chunked input still works, but says it is gathering the cube."""
-    rng = np.random.default_rng(2025)
-    stokes_q = rng.normal(0, 1, (4, 8, 8))
-    stokes_u = rng.normal(0, 1, (4, 8, 8))
-
-    with caplog.at_level("WARNING"):
-        estimate_channel_noise_mad(chunked(stokes_q, 4, 4), chunked(stokes_u, 4, 4))
-
-    assert "read_fits_cube_channel_chunks" in caplog.text
-
-
-def test_rmsynth_3d_output_chunks_meet_the_target_chunk_size(
-    chunked: Callable[..., da.Array],
-):
-    """Spatial chunks shrink until an FDF chunk fits `target_chunk_mb`."""
-    rng = np.random.default_rng(2025)
-    n_freq, ny, nx = 128, 64, 32
-    freq_arr_hz = np.linspace(8.0e8, 1.0e9, n_freq)
-    stokes_q = rng.normal(0, 1, (n_freq, ny, nx))
-    stokes_u = rng.normal(0, 1, (n_freq, ny, nx))
-    target_chunk_mb = 0.25
-
-    synth = rmsynth_3d(
-        chunked(stokes_q, 32, nx),
-        chunked(stokes_u, 32, nx),
-        freq_arr_hz,
-        phi_max_radm2=100.0,
-        d_phi_radm2=2.0,
-        per_pixel_rmsf=True,
-        target_chunk_mb=target_chunk_mb,
-    )
-
-    assert synth.rmsf_cube is not None
-    for cube in (synth.fdf_dirty_cube, synth.rmsf_cube):
-        chunk_bytes = np.prod(cube.chunksize) * cube.dtype.itemsize
-        assert chunk_bytes <= target_chunk_mb * 1024**2
-    # Rows are given up first, so a chunk is still one contiguous read.
-    assert synth.fdf_dirty_cube.chunksize[2] == nx
-    # And the result is unchanged by the rechunking.
-    np.testing.assert_allclose(
-        synth.fdf_dirty_cube.compute(),
-        rmsynth_3d(
-            chunked(stokes_q, 1, nx),
-            chunked(stokes_u, 1, nx),
-            freq_arr_hz,
-            phi_max_radm2=100.0,
-            d_phi_radm2=2.0,
-        ).fdf_dirty_cube.compute(),
-    )
-
-
-@pytest.mark.parametrize(
-    ("in_dtype", "out_dtype"),
-    [(np.float32, np.complex64), (np.float64, np.complex128)],
-)
-def test_rmsynth_3d_follows_the_input_precision(
-    in_dtype, out_dtype, chunked: Callable[..., da.Array]
-):
-    """Single-precision cubes give a single-precision FDF, RMSF and CLEAN."""
-    rng = np.random.default_rng(2025)
-    n_freq, ny, nx = 64, 8, 8
-    freq_arr_hz = np.linspace(8.0e8, 1.0e9, n_freq)
-    stokes_q = rng.normal(0, 1, (n_freq, ny, nx)).astype(in_dtype)
-    stokes_u = rng.normal(0, 1, (n_freq, ny, nx)).astype(in_dtype)
-
-    synth = rmsynth_3d(
-        chunked(stokes_q, 4, nx),
-        chunked(stokes_u, 4, nx),
-        freq_arr_hz,
-        phi_max_radm2=100.0,
-        d_phi_radm2=2.0,
-        per_pixel_rmsf=True,
-    )
-    clean = run_rmclean_from_synth(synth)
-
-    assert synth.rmsf_cube is not None
-    # Both what dask is told and what the blocks actually produce.
-    for cube in (synth.fdf_dirty_cube, synth.rmsf_cube, clean.clean_fdf_cube):
-        assert cube.dtype == out_dtype
-        assert cube.compute().dtype == out_dtype
-    assert synth.rmsf_arr.dtype == out_dtype
-
-
-def test_rmclean_3d_builds_the_rmsf_in_its_own_task(
-    synthetic_cube: SyntheticCube, chunked: Callable[..., da.Array]
-):
-    """Building the RMSF inside CLEAN must match reading it from a cube."""
-    q_dask = chunked(synthetic_cube.stokes_q, 3, 4)
-    u_dask = chunked(synthetic_cube.stokes_u, 3, 4)
-    noise = np.linspace(1e-3, 3e-3, synthetic_cube.freq_arr_hz.size)
-    weight = np.broadcast_to(noise[:, None, None], synthetic_cube.stokes_q.shape).copy()
-
-    synth = rmsynth_3d(
-        q_dask,
-        u_dask,
-        synthetic_cube.freq_arr_hz,
-        weight_arr=da.from_array(weight, chunks=(-1, 3, 4)),
-        d_phi_radm2=D_PHI_RADM2,
-        per_pixel_rmsf=True,
-    )
-    assert synth.per_pixel_rmsf is not None
-    assert synth.rmsf_cube is not None
-
-    fused = run_rmclean(
-        synth.fdf_dirty_cube,
-        synth.rmsf_arr,
-        synth.phi_arr_radm2,
-        synth.phi_double_arr_radm2,
-        synth.fwhm_rmsf_radm2,
-        mask=MASK_THRESHOLD,
-        threshold=CLEAN_THRESHOLD,
-        per_pixel_rmsf=synth.per_pixel_rmsf,
-    )
-    # The RMSF is built inside the CLEAN task, so it is not a graph layer.
-    assert not any(
-        "_rmsf_on_block" in str(key) for key in fused.clean_fdf_cube.__dask_graph__()
-    )
-
-    from_cube = run_rmclean(
-        synth.fdf_dirty_cube,
-        synth.rmsf_cube,
-        synth.phi_arr_radm2,
-        synth.phi_double_arr_radm2,
-        synth.fwhm_rmsf_radm2,
-        mask=MASK_THRESHOLD,
-        threshold=CLEAN_THRESHOLD,
-    )
-    np.testing.assert_allclose(
-        fused.clean_fdf_cube.compute(), from_cube.clean_fdf_cube.compute()
-    )
-
-
-def test_rmsynth_3d_narrows_a_cube_too_wide_for_one_row():
-    """A cube whose row alone busts the target is split across its width too."""
-    dtype = np.dtype(np.complex64)
-    wide = da.zeros((100, 8, 4000), chunks=(-1, 8, 4000), dtype=np.float32)
-    narrow = da.zeros((100, 64, 32), chunks=(-1, 64, 32), dtype=np.float32)
-
-    kept, _ = _match_chunks_to_fdf(narrow, narrow, 1000, dtype, target_chunk_mb=1.0)
-    assert kept.chunksize[2] == 32
-
-    split, _ = _match_chunks_to_fdf(wide, wide, 1000, dtype, target_chunk_mb=1.0)
-    assert split.chunksize[2] < 4000
-    assert 1000 * np.prod(split.chunksize[1:]) * dtype.itemsize <= 1024**2
-
-
-def test_rmsynth_3d_keeps_chunks_when_the_fdf_is_no_bigger(
-    chunked: Callable[..., da.Array],
-):
-    """Coarse chunks survive when the output is no larger than the input."""
-    rng = np.random.default_rng(2025)
-    n_freq, ny, nx = 400, 8, 8
-    freq_arr_hz = np.linspace(8.0e8, 1.4e9, n_freq)
-    q_dask = chunked(rng.normal(0, 1, (n_freq, ny, nx)), 4, nx)
-    u_dask = chunked(rng.normal(0, 1, (n_freq, ny, nx)), 4, nx)
-
-    synth = rmsynth_3d(q_dask, u_dask, freq_arr_hz, d_phi_radm2=200.0)
-
-    assert synth.fdf_dirty_cube.chunksize[1] == 4
-
-
-def test_write_zarr_group_rechunks_irregular_arrays(tmp_path, caplog):
-    """Irregular dask chunks must be rechunked, not silently written wrong."""
-    data = np.arange(60.0).reshape(10, 6)
-    irregular = da.from_array(data, chunks=(10, 6)).rechunk(((3, 5, 2), (6,)))
-    regular = da.from_array(data, chunks=(4, 6))
-
-    store = tmp_path / "irregular.zarr"
-    with caplog.at_level("WARNING", logger="rm-lite"):
-        write_zarr_group(store, {"odd": irregular, "even": regular})
-
-    assert "irregular chunk sizes" in caplog.text
-    assert np.array_equal(np.asarray(zarr.open_array(store, path="odd")), data)
-    assert np.array_equal(np.asarray(zarr.open_array(store, path="even")), data)
-
-
-def test_shared_rmsf_is_what_the_per_pixel_cube_holds(
-    synthetic_cube: SyntheticCube, chunked: Callable[..., da.Array]
-):
-    """Every pixel of the per-pixel cube is the shared RMSF."""
-    q_dask = chunked(synthetic_cube.stokes_q, 3, 4)
-    u_dask = chunked(synthetic_cube.stokes_u, 3, 4)
-
-    default = rmsynth_3d(
-        q_dask, u_dask, synthetic_cube.freq_arr_hz, d_phi_radm2=D_PHI_RADM2
-    )
-    assert default.rmsf_cube is None
-    assert default.rmsf_arr.shape == default.phi_double_arr_radm2.shape
-
-    per_pixel = rmsynth_3d(
-        q_dask,
-        u_dask,
-        synthetic_cube.freq_arr_hz,
-        d_phi_radm2=D_PHI_RADM2,
-        per_pixel_rmsf=True,
-    )
-    cube = require(per_pixel.rmsf_cube).compute()
-    ny, nx = synthetic_cube.rm_map.shape
-    assert cube.shape == (default.phi_double_arr_radm2.size, ny, nx)
-    # atol, not exact: finufft splits a batched multithreaded type-3 differently
-    # from a single transform.
-    for j in range(ny):
-        for i in range(nx):
-            np.testing.assert_allclose(cube[:, j, i], default.rmsf_arr, atol=1e-12)
-
-
-def test_rmsynth_3d_fits_the_shared_rmsf(
-    synthetic_cube: SyntheticCube, chunked: Callable[..., da.Array]
-):
-    """`do_fit_rmsf` swaps the analytic FWHM for a fit to `rmsf_arr`."""
-    q_dask = chunked(synthetic_cube.stokes_q, 3, 4)
-    u_dask = chunked(synthetic_cube.stokes_u, 3, 4)
-    analytic = rmsynth_3d(
-        q_dask, u_dask, synthetic_cube.freq_arr_hz, d_phi_radm2=D_PHI_RADM2
-    )
-    fitted = rmsynth_3d(
-        q_dask,
-        u_dask,
-        synthetic_cube.freq_arr_hz,
-        d_phi_radm2=D_PHI_RADM2,
-        do_fit_rmsf=True,
-        rmsf_fitting_size=1.0,
-    )
-    lambda_sq_range = np.ptp(analytic.lambda_sq_arr_m2)
-    assert analytic.fwhm_rmsf_radm2 == 3.8 / lambda_sq_range
-    expected = fitting_mod.fit_rmsf(
-        np.abs(fitted.rmsf_arr),
-        fitted.phi_double_arr_radm2,
-        analytic.fwhm_rmsf_radm2,
-        fitting_size=1.0,
-    )
-    assert np.isclose(fitted.fwhm_rmsf_radm2, expected)
-    assert fitted.fwhm_rmsf_radm2 != analytic.fwhm_rmsf_radm2
-
-
-@pytest.mark.filterwarnings("ignore: All channels masked")
-def test_rmclean_agrees_between_shared_and_per_pixel_rmsf(
-    synthetic_cube: SyntheticCube,
-    chunked: Callable[..., da.Array],
-):
-    """One shared spectrum cleans exactly as a cube of copies of it."""
-    q_dask = chunked(synthetic_cube.stokes_q, 3, 4)
-    u_dask = chunked(synthetic_cube.stokes_u, 3, 4)
-    synth = rmsynth_3d(
-        q_dask,
-        u_dask,
-        synthetic_cube.freq_arr_hz,
-        d_phi_radm2=D_PHI_RADM2,
-        per_pixel_rmsf=True,
-    )
-    common = (
-        synth.phi_arr_radm2,
-        synth.phi_double_arr_radm2,
-        synth.fwhm_rmsf_radm2,
-    )
-    shared = run_rmclean(
-        synth.fdf_dirty_cube,
-        synth.rmsf_arr,
-        *common,
-        mask=MASK_THRESHOLD,
-        threshold=CLEAN_THRESHOLD,
-    )
-    per_pixel = run_rmclean(
-        synth.fdf_dirty_cube,
-        require(synth.rmsf_cube),
-        *common,
-        mask=MASK_THRESHOLD,
-        threshold=CLEAN_THRESHOLD,
-    )
-    shared_fdf, per_pixel_fdf = compute(shared.clean_fdf_cube, per_pixel.clean_fdf_cube)
-    np.testing.assert_allclose(shared_fdf, per_pixel_fdf, atol=1e-10)
-
-
-def test_rmclean_rejects_an_rmsf_it_cannot_use(
-    synthetic_cube: SyntheticCube, chunked: Callable[..., da.Array]
-):
-    """Only a shared spectrum or a matching per-pixel cube make sense."""
-    q_dask = chunked(synthetic_cube.stokes_q, 3, 4)
-    u_dask = chunked(synthetic_cube.stokes_u, 3, 4)
-    synth = rmsynth_3d(
-        q_dask,
-        u_dask,
-        synthetic_cube.freq_arr_hz,
-        d_phi_radm2=D_PHI_RADM2,
-        per_pixel_rmsf=True,
-    )
-    rmsf_cube = require(synth.rmsf_cube)
-
-    def clean_with(rmsf):
-        return run_rmclean(
-            synth.fdf_dirty_cube,
-            rmsf,
-            synth.phi_arr_radm2,
-            synth.phi_double_arr_radm2,
-            synth.fwhm_rmsf_radm2,
-            mask=MASK_THRESHOLD,
-            threshold=CLEAN_THRESHOLD,
-        )
-
-    # Neither one spectrum nor a cube.
-    with pytest.raises(ValueError, match="must be 1D"):
-        clean_with(synth.rmsf_arr[:, np.newaxis])
-
-    # A computed cube: the right shape, but the blocks have to stay lazy.
-    with pytest.raises(TypeError, match="must be a dask array"):
-        clean_with(rmsf_cube.compute())
-
-    # Chunked differently from the FDF, so block N of each would be different
-    # pixels.
-    with pytest.raises(ValueError, match="identical .*spatial chunking"):
-        clean_with(rmsf_cube.rechunk({1: 1, 2: 1}))
-
-    # Split along Faraday depth: CLEAN indexes the RMSF by the FDF's block index, so
-    # each block would silently get the first depth chunk rather than the spectrum.
-    with pytest.raises(ValueError, match="per-pixel rmsf must be chunked spatially"):
-        clean_with(rmsf_cube.rechunk({0: 1}))
-
-
-def test_read_zarr_cube_dask_rejects_a_store_without_a_header(tmp_path):
+def test_a_store_without_a_header_is_rejected(tmp_path):
     """A store written by anything else has no WCS, so it cannot be read as a cube."""
     store = tmp_path / "headerless.zarr"
     zarr.create_array(store=str(store), shape=(2, 2, 2), chunks=(2, 2, 2), dtype="f4")
 
     with pytest.raises(ValueError, match="carries no FITS header"):
-        read_zarr_cube_dask(store)
-
-
-def test_read_cube_dask_says_when_a_store_ignores_the_chunking_asked_for(
-    qu_fits_cubes, tmp_path, caplog
-):
-    """A store's chunking is fixed at write time, so a mismatch is worth saying."""
-    store = fits_cube_to_zarr(
-        qu_fits_cubes["q"], tmp_path / "q.zarr", spatial_chunk=(1, 4)
-    )
-
-    with caplog.at_level(logging.INFO, logger="rm-lite"):
-        cube, _ = read_cube_dask(store, spatial_chunk=(2, 4))
-
-    assert cube.chunksize[1:] == (1, 4)
-    assert "not the (2, 4) asked for" in caplog.text
-
-
-def test_read_cube_channel_chunks_reads_a_store_as_written(qu_fits_cubes, tmp_path):
-    """A store has one chunking, so a channel-chunked read gets what is there."""
-    store = fits_cube_to_zarr(
-        qu_fits_cubes["q"], tmp_path / "q.zarr", spatial_chunk=(1, 4)
-    )
-
-    from_store, header = read_cube_channel_chunks(store)
-    from_fits, _ = read_fits_cube_dask(qu_fits_cubes["q"])
-
-    np.testing.assert_array_equal(from_store.compute(), from_fits.compute())
-    assert header["CTYPE3"] == "FREQ"
+        _read_image(store)
 
 
 def test_rmsynth_3d_from_fits_takes_the_noise_from_error_cubes(
@@ -2008,133 +1891,161 @@ def test_rmsynth_3d_from_fits_estimates_the_stokes_i_noise(qu_fits_cubes):
     assert np.isfinite(results.fdf_dirty_cube.compute()).any()
 
 
-def partly_covered_cube(coverage: tuple[float, ...] = (1.0, 0.5, 0.1)):
-    """Q/U whose columns the band only partly covers, as a mosaic edge does."""
-    rng = np.random.default_rng(1234)
-    n_freq, ny = 64, 3
-    freq_arr_hz = np.linspace(0.9e9, 1.4e9, n_freq)
-    sigma = 1e-3
-    shape = (n_freq, ny, len(coverage))
-    stokes_q = rng.normal(0, sigma, shape)
-    stokes_u = rng.normal(0, sigma, shape)
-    for index, fraction in enumerate(coverage):
-        stokes_q[int(fraction * n_freq) :, :, index] = np.nan
-        stokes_u[int(fraction * n_freq) :, :, index] = np.nan
-    return freq_arr_hz, stokes_q, stokes_u, sigma
-
-
-@pytest.mark.filterwarnings("ignore: All channels masked")
-@pytest.mark.parametrize("per_pixel_weights", [False, True])
-def test_noise_map_follows_each_pixels_channel_coverage(
-    chunked: Callable[..., da.Array], per_pixel_weights: bool
-):
-    """A pixel the band only partly covers has a noisier FDF, and must say so.
-
-    `rmsynth_nufft` normalises each pixel by the sum of its own unblanked
-    channels' weights, so summing over every channel instead understates the
-    noise by sqrt(n_channels / n_kept) -- enough to turn an SNR-scaled CLEAN
-    mask into a few sigma at a mosaic's edge.
-    """
-    coverage = (1.0, 0.5, 0.1)
-    freq_arr_hz, stokes_q, stokes_u, sigma = partly_covered_cube(coverage)
-    # Both of the ways a caller supplies noise: one spectrum for the cube, or a
-    # noise cube per pixel. The blanking is what matters, so both must track it.
-    weight_arr: da.Array | NDArray[np.float64] = (
-        chunked(np.full(stokes_q.shape, 1.0 / sigma**2), 3, 2)
-        if per_pixel_weights
-        else np.full(stokes_q.shape[0], 1.0 / sigma**2)
+def test_rmsynth_3d_from_fits_reads_a_zarr_store_as_written(qu_fits_cubes, tmp_path):
+    """A store written by dafits gives the FDF the FITS cubes give."""
+    from_fits = rmsynth_3d_from_fits(
+        qu_fits_cubes["q"],
+        qu_fits_cubes["u"],
+        d_phi_radm2=D_PHI_RADM2,
+        phi_max_radm2=150.0,
+    )
+    stores = {}
+    for name in ("q", "u"):
+        stores[name] = tmp_path / f"{name}.zarr"
+        dafits.zarr.fits_to_zarr(
+            qu_fits_cubes[name], stores[name], chunks=(-1, 2, 4), overwrite=True
+        )
+    from_zarr = rmsynth_3d_from_fits(
+        stores["q"], stores["u"], d_phi_radm2=D_PHI_RADM2, phi_max_radm2=150.0
     )
 
-    synth = rmsynth_3d(
-        chunked(stokes_q, 3, 2),
-        chunked(stokes_u, 3, 2),
-        freq_arr_hz,
+    assert from_zarr.fdf_dirty_cube.chunksize[1:] == (2, 4)
+    # float32 cubes, summed in differently shaped blocks
+    np.testing.assert_allclose(
+        from_zarr.fdf_dirty_cube.compute(),
+        from_fits.fdf_dirty_cube.compute(),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+
+
+def test_rmsynth_3d_from_fits_converts_to_zarr_on_request(qu_fits_cubes):
+    """Converting first must not change the answer, only where it is read from."""
+    plain = rmsynth_3d_from_fits(
+        qu_fits_cubes["q"],
+        qu_fits_cubes["u"],
+        stokes_i_file=qu_fits_cubes["i"],
+        stokes_i_snr_cut=None,
+        d_phi_radm2=D_PHI_RADM2,
+        phi_max_radm2=150.0,
+    )
+    converted = rmsynth_3d_from_fits(
+        qu_fits_cubes["q"],
+        qu_fits_cubes["u"],
+        stokes_i_file=qu_fits_cubes["i"],
+        stokes_i_snr_cut=None,
+        d_phi_radm2=D_PHI_RADM2,
+        phi_max_radm2=150.0,
+        convert_to_zarr=True,
+    )
+
+    # Named after the cube it came from, so two cubes cannot collide.
+    assert qu_fits_cubes["q"].with_suffix(".zarr").is_dir()
+    assert qu_fits_cubes["u"].with_suffix(".zarr").is_dir()
+    assert converted.fdf_dirty_cube.chunksize == plain.fdf_dirty_cube.chunksize
+    np.testing.assert_array_equal(
+        converted.fdf_dirty_cube.compute(), plain.fdf_dirty_cube.compute()
+    )
+
+
+def test_rmsynth_3d_from_fits_names_the_io_extra_without_dafits(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(
+        importlib.util,
+        "find_spec",
+        lambda name, *args: None if name == "dafits" else find_spec(name, *args),
+    )
+    with pytest.raises(
+        ModuleNotFoundError, match=r"needs dafits: pip install 'rm-lite\[io\]'"
+    ):
+        rmsynth_3d_from_fits(tmp_path / "q.fits", tmp_path / "u.fits")
+
+
+def test_read_image_refuses_a_table(tmp_path):
+    path = tmp_path / "table.fits"
+    column = fits.Column(name="FLUX", format="E", array=np.zeros(3))
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU.from_columns([column])]).writeto(
+        path
+    )
+    with pytest.raises(TypeError, match="holds a table"):
+        _read_image(path)
+
+
+def test_rmsynth_3d_from_fits_refuses_more_than_three_long_axes(tmp_path):
+    path = tmp_path / "cube.fits"
+    write_cube(path, np.zeros((2, 3, 4, 5)))
+    with pytest.raises(ValueError, match="Expected a 3D"):
+        rmsynth_3d_from_fits(path, path)
+
+
+def test_rmsynth_3d_from_fits_needs_both_error_cubes(qu_fits_cubes):
+    with pytest.raises(ValueError, match="Must pass both Q and U error file"):
+        rmsynth_3d_from_fits(
+            qu_fits_cubes["q"],
+            qu_fits_cubes["u"],
+            stokes_q_error_file=qu_fits_cubes["q"],
+        )
+
+
+def test_rmsynth_3d_from_fits_takes_error_cubes_as_weights_on_request(
+    qu_fits_cubes, tmp_path, synthetic_cube
+):
+    """Weights of 4 give the FDF that errors of 0.5 do."""
+    header = fits.getheader(qu_fits_cubes["q"])
+    for name, value in (("error", 0.5), ("weight", 4.0)):
+        fits.PrimaryHDU(
+            np.full_like(synthetic_cube.stokes_q, value).astype(">f4"), header=header
+        ).writeto(tmp_path / f"{name}.fits")
+
+    def fdf(name: str, noise_files_are_weight: bool) -> NDArray[np.complex128]:
+        results = rmsynth_3d_from_fits(
+            qu_fits_cubes["q"],
+            qu_fits_cubes["u"],
+            stokes_q_error_file=tmp_path / f"{name}.fits",
+            stokes_u_error_file=tmp_path / f"{name}.fits",
+            noise_files_are_weight=noise_files_are_weight,
+            d_phi_radm2=D_PHI_RADM2,
+            phi_max_radm2=150.0,
+        )
+        return np.asarray(results.fdf_dirty_cube.compute())
+
+    np.testing.assert_allclose(fdf("weight", True), fdf("error", False))
+
+
+def test_rmsynth_3d_from_fits_reads_a_stokes_i_model_cube(
+    qu_fits_cubes, synthetic_cube
+):
+    """A model cube on disk gives the FDF the same model in memory does."""
+    model = qu_fits_cubes["i"].with_name("model.fits")
+    with fits.open(qu_fits_cubes["i"]) as hdul:
+        fits.PrimaryHDU(2 * hdul[0].data, header=hdul[0].header).writeto(model)
+    weight_arr = np.ones(synthetic_cube.freq_arr_hz.size)
+
+    from_fits = rmsynth_3d_from_fits(
+        qu_fits_cubes["q"],
+        qu_fits_cubes["u"],
+        stokes_i_model_file=model,
         weight_arr=weight_arr,
         d_phi_radm2=D_PHI_RADM2,
+        phi_max_radm2=150.0,
     )
-    noise_map, fdf = compute(
-        synth.theoretical_noise.fdf_error_noise, synth.fdf_dirty_cube
-    )
-    assert noise_map.shape == stokes_q.shape[1:]
-
-    n_kept = np.isfinite(stokes_q).sum(axis=0)
-    for index, fraction in enumerate(coverage):
-        # Equal weights, so the pixel's noise is sigma over root its own channels.
-        np.testing.assert_allclose(
-            noise_map[:, index], sigma / np.sqrt(n_kept[:, index]), rtol=1e-6
-        )
-        # And that is the scatter the FDF really has. Loose: a pixel down to a
-        # tenth of the band has few enough channels to be a noisy estimate of
-        # its own noise.
-        column = fdf[:, :, index]
-        measured = np.nanstd(np.concatenate([column.real.ravel(), column.imag.ravel()]))
-        np.testing.assert_allclose(noise_map[:, index], measured, rtol=0.3)
-        if fraction < 1.0:
-            assert (noise_map[:, index] > noise_map[:, 0]).all()
-
-
-def test_rmsynth_3d_rejects_mismatched_stokes_shapes():
-    freq_arr_hz = np.linspace(1.0e9, 1.4e9, 8)
-    stokes_q = da.zeros((8, 4, 4), chunks=(8, 2, 2))
-    stokes_u = da.zeros((8, 4, 5), chunks=(8, 2, 2))
-
-    with pytest.raises(ValueError, match="same shape"):
-        rmsynth_3d(stokes_q, stokes_u, freq_arr_hz, d_phi_radm2=D_PHI_RADM2)
-
-
-def test_rmsynth_3d_rejects_mismatched_stokes_chunking():
-    # Same shape, different blocks: `map_blocks` would silently pair up
-    # mismatched pixels, so this is caught before any of it is built.
-    freq_arr_hz = np.linspace(1.0e9, 1.4e9, 8)
-    stokes_q = da.zeros((8, 4, 4), chunks=(8, 2, 2))
-    stokes_u = da.zeros((8, 4, 4), chunks=(8, 4, 4))
-
-    with pytest.raises(ValueError, match="identical chunking"):
-        rmsynth_3d(stokes_q, stokes_u, freq_arr_hz, d_phi_radm2=D_PHI_RADM2)
-
-
-@pytest.mark.filterwarnings("ignore: All channels masked")
-def test_run_rmclean_passes_the_loop_options_on(
-    synthetic_cube: SyntheticCube,
-    chunked: Callable[..., da.Array],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """cycle_factor, noise_samples and clark reach the minor loop of every block"""
-    seen: list[clean_mod.MinorLoopBatchOptions] = []
-    real = clean_mod.minor_loop_batch
-
-    def spy(
-        arrays: clean_mod.MinorLoopBatchArrays, options: clean_mod.MinorLoopBatchOptions
-    ) -> clean_mod.MinorLoopBatchResults:
-        seen.append(options)
-        result: clean_mod.MinorLoopBatchResults = real(arrays, options)
-        return result
-
-    monkeypatch.setattr(clean_mod, "minor_loop_batch", spy)
-    synth = rmsynth_3d(
-        chunked(synthetic_cube.stokes_q, 3, 4),
-        chunked(synthetic_cube.stokes_u, 3, 4),
-        synthetic_cube.freq_arr_hz,
+    in_memory = rmsynth_3d(
+        stokes_q=da.from_array(synthetic_cube.stokes_q.astype(np.float32)),
+        stokes_u=da.from_array(synthetic_cube.stokes_u.astype(np.float32)),
+        freq_arr_hz=synthetic_cube.freq_arr_hz,
+        stokes_i_model=da.from_array(
+            np.full_like(synthetic_cube.stokes_q, 2, dtype=np.float32)
+        ),
+        weight_arr=weight_arr,
         d_phi_radm2=D_PHI_RADM2,
+        phi_max_radm2=150.0,
     )
-    clean_results = run_rmclean(
-        synth.fdf_dirty_cube,
-        synth.rmsf_arr,
-        synth.phi_arr_radm2,
-        synth.phi_double_arr_radm2,
-        synth.fwhm_rmsf_radm2,
-        mask=MASK_THRESHOLD,
-        threshold=CLEAN_THRESHOLD,
-        fdf_noise=CLEAN_THRESHOLD,
-        cycle_factor=0.2,
-        noise_samples=64,
-        clark=False,
+
+    np.testing.assert_allclose(
+        from_fits.fdf_dirty_cube.compute(),
+        in_memory.fdf_dirty_cube.compute(),
+        rtol=1e-5,
+        atol=1e-6,
     )
-    clean_results.model_fdf_cube.compute(scheduler="synchronous")
-    assert seen
-    for options in seen:
-        assert (options.cycle_factor, options.noise_samples, options.clark) == (
-            0.2,
-            64,
-            False,
-        )

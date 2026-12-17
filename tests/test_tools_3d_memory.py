@@ -121,7 +121,7 @@ def test_peak_memory_per_target_stays_within_the_budgeted_factor(
 def test_zarr_conversion_peak_stays_inside_the_target(
     peak_kb: Callable[..., int], fits_cubes: Callable[..., list[Path]]
 ) -> None:
-    """A conversion costs about one target, as `zarr_store_layout` assumes."""
+    """A conversion costs about one target, as its third-of-the-target shard assumes."""
     # Wide enough that the shard is set by the target rather than capped by the
     # cube, which needs more pixels than three times the largest target holds.
     side = 640

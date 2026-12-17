@@ -1,4 +1,4 @@
-"""Measures `fits_cube_to_zarr` peak against the `target_chunk_mb` it was sized for.
+"""Measures a `convert_to_zarr` conversion's peak against its `target_chunk_mb`.
 
 Sizes the store the way `rmsynth_3d_from_fits` does, so the number is the one a
 real run pays.
@@ -17,8 +17,7 @@ from pathlib import Path
 
 import dask
 import numpy as np
-from rm_lite.tools_3d.rmsynth import fdf_spatial_chunk
-from rm_lite.utils.dask_io import fits_cube_to_zarr, zarr_store_layout
+from rm_lite.tools_3d.rmsynth import _convert_cubes_to_zarr, fdf_spatial_chunk
 
 logging.disable(logging.CRITICAL)
 
@@ -35,25 +34,15 @@ def main() -> None:
     budget = fdf_spatial_chunk(
         2 * n_freq, np.dtype(np.complex64), target_chunk_mb, ny, nx
     )
-    spatial_chunk, shard_rows = zarr_store_layout(
-        n_freq=n_freq,
-        ny=ny,
-        nx=nx,
-        itemsize=4,
-        chunk_budget=budget,
-        target_chunk_mb=target_chunk_mb,
-    )
 
-    tracemalloc.start()
     with tempfile.TemporaryDirectory() as tmpdir:
-        fits_cube_to_zarr(
-            fits_file,
-            f"{tmpdir}/cube.zarr",
-            spatial_chunk=spatial_chunk,
-            shard_rows=shard_rows,
-        )
-    peak_bytes = tracemalloc.get_traced_memory()[1]
-    tracemalloc.stop()
+        # The store is written beside its cube
+        cube = Path(tmpdir) / "cube.fits"
+        cube.symlink_to(fits_file)
+        tracemalloc.start()
+        _convert_cubes_to_zarr({"q": cube}, budget, target_chunk_mb)
+        peak_bytes = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
 
     print(peak_bytes // 1024)
 

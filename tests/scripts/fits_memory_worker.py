@@ -28,8 +28,8 @@ import tracemalloc
 from pathlib import Path
 
 import dask
+from dafits.zarr import write_zarr_group
 from rm_lite.tools_3d.rmsynth import rmsynth_3d_from_fits
-from rm_lite.utils.dask_io import write_zarr_group
 
 logging.disable(logging.CRITICAL)
 
@@ -43,8 +43,8 @@ def main() -> None:
 
     # Synchronous: peak live data is roughly (threads x per-task footprint), so
     # a threaded scheduler makes the peak depend on how tasks happen to
-    # overlap. The thread multiplier is a documented property of
-    # `read_fits_cube_dask`, not something this scaling test measures.
+    # overlap. The thread multiplier is not something this scaling test
+    # measures.
     dask.config.set(scheduler="synchronous")
 
     # Started before the synthesis call, not just the write: building the graph

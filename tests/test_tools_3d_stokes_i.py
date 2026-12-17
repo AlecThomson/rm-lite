@@ -10,7 +10,6 @@ import pytest
 from numpy.typing import NDArray
 from rm_lite.tools_1d.rmsynth import run_rmsynth
 from rm_lite.tools_3d.rmsynth import RMSynth3DResults, rmsynth_3d
-from rm_lite.utils.dask_io import estimate_single_stokes_channel_noise
 from rm_lite.utils.fitting import (
     StokesIFitOptions,
     best_aic_func,
@@ -25,6 +24,7 @@ from rm_lite.utils.fitting import (
     power_law,
     stokes_i_snr,
 )
+from rm_lite.utils.noise import estimate_single_stokes_channel_noise
 from rm_lite.utils.synthesis import calc_faraday_peaks, freq_to_lambda2
 from scipy import optimize
 

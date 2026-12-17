@@ -1,9 +1,8 @@
 """Measures how many times `target_chunk_mb` one pipeline configuration peaks at.
 
-Options are additive: `convert` (inputs to zarr first), `clean`,
-`per_pixel_rmsf`, `maps` (moment and peak maps), `cubes` (write the FDF cube),
-`debias`. With neither `maps` nor `cubes` the FDF cube is written anyway, or the
-lazy graph never runs.
+Options are additive: `clean`, `per_pixel_rmsf`, `maps` (moment and peak
+maps), `cubes` (write the FDF cube), `debias`. With neither `maps` nor `cubes`
+the FDF cube is written anyway, or the lazy graph never runs.
 
 Prints the `tracemalloc` peak in kB. RSS is no good here: glibc keeps freed
 buffers, so it climbs with the number of chunks, the opposite of what is under
@@ -19,9 +18,9 @@ import tracemalloc
 from pathlib import Path
 
 import dask
+from dafits.zarr import write_zarr_group
 from rm_lite.tools_3d.rmclean import run_rmclean_from_synth
 from rm_lite.tools_3d.rmsynth import rmsynth_3d_from_fits
-from rm_lite.utils.dask_io import write_zarr_group
 from rm_lite.utils.synthesis import debias_fdf
 
 logging.disable(logging.CRITICAL)
@@ -49,7 +48,6 @@ def main() -> None:
             phi_max_radm2=phi_max_radm2,
             weight_type="variance",
             target_chunk_mb=target_chunk_mb,
-            convert_to_zarr="convert" in options,
             per_pixel_rmsf="per_pixel_rmsf" in options,
         )
 
