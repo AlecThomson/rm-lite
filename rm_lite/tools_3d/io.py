@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import math
+import time
 from functools import partial
 from pathlib import Path
 from typing import Literal, get_args
@@ -41,6 +43,7 @@ try:
     import dafits
     import dafits.zarr
     from dafits.chunks import ChunkSpec, choose_chunks
+    from zarr.codecs import BloscCodec, BloscShuffle
 except ModuleNotFoundError as error:
     msg = "Reading cubes from disk needs dafits: pip install 'rm-lite[io]'"
     raise ModuleNotFoundError(msg) from error
@@ -144,6 +147,70 @@ def _weight_arr_from_files(
     return 1.0 / noise_cube**2
 
 
+def _convert_cubes_to_zarr(
+    cube_files: dict[str, str | Path | None],
+    chunk_budget: tuple[int, int],
+    target_chunk_mb: float,
+) -> tuple[dict[str, Path | None], tuple[int, int]]:
+    """Copy each cube to a zarr store beside it, chunked for the FDF.
+
+    `cube.fits` gives `cube.zarr`, so a store is always named after the cube it
+    came from and two cubes can never land on the same one.
+
+    Rewritten every run rather than reused: a store that no longer matches its
+    cube would be used without anyone noticing. Convert once with
+    `dafits.zarr.fits_to_zarr` and pass the stores in directly to keep them
+    between runs.
+
+    Returns:
+        tuple[dict[str, Path | None], tuple[int, int]]: The stores, and the
+        `(cy, cx)` of their chunks.
+    """
+    converted: dict[str, Path | None] = {}
+    spatial_chunk = chunk_budget
+    # One at a time, so each logs its own time. Batching them into one graph
+    # gains nothing: a cube already has far more bands than there are workers.
+    for name, path in cube_files.items():
+        if path is None or Path(path).suffix == ".zarr":
+            converted[name] = None if path is None else Path(path)
+            continue
+        image, _ = _read_image(path)
+        freq_axis = next(axis for axis, size in enumerate(image.shape) if size != 1)
+        # A zarr chunk is its own object, so the full-width rule the budget was
+        # sized under does not apply: the same area as a tile reads a region
+        # for the cost of the tile. One task owns a whole shard and holds it
+        # about three times over: the read, zarr's encode buffer, and a copy.
+        chunks, shards = dafits.zarr.choose_store_layout(
+            image.shape,
+            image.dtype,
+            chunk_bytes=math.prod(chunk_budget)
+            * image.shape[freq_axis]
+            * image.dtype.itemsize,
+            shard_bytes=int(target_chunk_mb * 1024**2 / 3),
+            whole_axes=[freq_axis],
+        )
+        store = Path(path).with_suffix(".zarr")
+        tick = time.time()
+        dafits.zarr.fits_to_zarr(
+            path,
+            store,
+            chunks=chunks,
+            shards=shards,
+            # Reads back several times faster than zarr's own zstd, for the same size
+            compressors=(
+                BloscCodec(cname="lz4", clevel=5, shuffle=BloscShuffle.shuffle),
+            ),
+            overwrite=True,
+        )
+        logger.info(
+            f"Wrote {path} to {store} in {time.time() - tick:.3g} seconds, "
+            f"chunked {chunks} in shards of {shards}."
+        )
+        converted[name] = store
+        spatial_chunk = (chunks[-2], chunks[-1])
+    return converted, spatial_chunk
+
+
 def rmsynth_3d_from_fits(
     stokes_q_file: str | Path,
     stokes_u_file: str | Path,
@@ -176,6 +243,7 @@ def rmsynth_3d_from_fits(
     rmsf_fitting_size: float = 1.25,
     nufft_nthreads: int = 1,
     target_chunk_mb: float = DEFAULT_TARGET_CHUNK_MB,
+    convert_to_zarr: bool = False,
     log_level: int = logging.WARNING,
 ) -> RMSynth3DResults:
     """Run RM-synthesis directly on Stokes Q/U cubes on disk.
@@ -188,8 +256,9 @@ def rmsynth_3d_from_fits(
 
     FITS cubes are read straight into the chunks the FDF needs. A zarr store is
     read at the chunks it was written with, which is the point of writing one:
-    a FITS block narrower than the image still costs a full-width read. Size the
-    store's chunks with `rm_lite.tools_3d.rmsynth.fdf_spatial_chunk`.
+    a FITS block narrower than the image still costs a full-width read. Write
+    the stores with `convert_to_zarr`, or size their chunks with
+    `rm_lite.tools_3d.rmsynth.fdf_spatial_chunk`.
 
     Args:
         stokes_q_file (str | Path): Path to the Stokes Q cube.
@@ -230,6 +299,12 @@ def rmsynth_3d_from_fits(
         nufft_nthreads (int, optional): See `rmsynth_3d`. Defaults to 1.
         target_chunk_mb (float, optional): Target memory footprint of one FDF
             chunk in MB. Defaults to 256.
+        convert_to_zarr (bool, optional): Copy each cube to a zarr store
+            beside it before reading, chunked as the FDF needs: `cube.fits`
+            gives `cube.zarr`. Worth it for a cube wide enough that the
+            chunking has to split the image width, since a FITS block narrower
+            than the image still costs a full-width read where a zarr chunk
+            costs itself. Defaults to False, reading the cubes where they are.
         log_level (int, optional): See `rmsynth_3d`. Defaults to `logging.WARNING`.
 
     Returns:
@@ -258,10 +333,37 @@ def rmsynth_3d_from_fits(
         ny,
         nx,
     )
+    spatial_q_file: str | Path = stokes_q_file
+    spatial_u_file: str | Path = stokes_u_file
+    spatial_i_file: str | Path | None = stokes_i_file
+    if convert_to_zarr:
+        converted, (cy, cx) = _convert_cubes_to_zarr(
+            {
+                "q": stokes_q_file,
+                "u": stokes_u_file,
+                "q_error": stokes_q_error_file,
+                "u_error": stokes_u_error_file,
+                "i": stokes_i_file,
+                "i_error": stokes_i_error_file,
+                "i_model": stokes_i_model_file,
+            },
+            (cy, cx),
+            target_chunk_mb,
+        )
+        # Only the spatial reads move to the stores. The per-channel noise
+        # estimates want whole planes, which a spatially chunked store can only
+        # give by gathering the cube, so those keep reading the FITS.
+        spatial_q_file = converted["q"] or stokes_q_file
+        spatial_u_file = converted["u"] or stokes_u_file
+        stokes_q_error_file = converted["q_error"]
+        stokes_u_error_file = converted["u_error"]
+        spatial_i_file = converted["i"]
+        stokes_i_error_file = converted["i_error"]
+        stokes_i_model_file = converted["i_model"]
     read_cube = partial(_read_cube, cube_chunks=(n_freq, cy, cx))
 
-    stokes_q = read_cube(stokes_q_file)
-    stokes_u = read_cube(stokes_u_file)
+    stokes_q = read_cube(spatial_q_file)
+    stokes_u = read_cube(spatial_u_file)
 
     # Noise-based types use 1/sigma^2 as their base (uniform_lsq/briggs then apply
     # the geometric lambda^2 factor); per-channel `uniform` deliberately ignores noise.
@@ -282,7 +384,7 @@ def rmsynth_3d_from_fits(
     if stokes_i_model_file is not None:
         stokes_i_model = read_cube(stokes_i_model_file)
     elif stokes_i_file is not None:
-        stokes_i = read_cube(stokes_i_file)
+        stokes_i = read_cube(spatial_i_file or stokes_i_file)
         if stokes_i_error_file is not None:
             stokes_i_error = read_cube(stokes_i_error_file)
             if noise_files_are_weight:

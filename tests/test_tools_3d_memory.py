@@ -118,6 +118,27 @@ def test_peak_memory_per_target_stays_within_the_budgeted_factor(
     )
 
 
+def test_zarr_conversion_peak_stays_inside_the_target(
+    peak_kb: Callable[..., int], fits_cubes: Callable[..., list[Path]]
+) -> None:
+    """A conversion costs about one target, as its third-of-the-target shard assumes."""
+    # Wide enough that the shard is set by the target rather than capped by the
+    # cube, which needs more pixels than three times the largest target holds.
+    side = 640
+    (path,) = fits_cubes(side, seed=2, stokes=("q",))
+    small_target, large_target = TARGETS_MB
+    peaks = [
+        peak_kb("zarr_convert_memory_worker", path, target, N_FREQ, side, side) / 1024
+        for target in (small_target, large_target)
+    ]
+
+    slope = (peaks[1] - peaks[0]) / (large_target - small_target)
+    assert slope <= 1.2, (
+        f"a conversion costs {slope:.2f} MB of peak per MB of target, over the "
+        "1.2 a third-of-the-target shard budgets for"
+    )
+
+
 def test_fits_path_memory_scales_with_chunk_size_not_cube_size(
     peak_kb: Callable[..., int], fits_cubes: Callable[..., list[Path]]
 ) -> None:

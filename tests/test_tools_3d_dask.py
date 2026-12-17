@@ -1918,3 +1918,32 @@ def test_rmsynth_3d_from_fits_reads_a_zarr_store_as_written(qu_fits_cubes, tmp_p
         rtol=1e-5,
         atol=1e-6,
     )
+
+
+def test_rmsynth_3d_from_fits_converts_to_zarr_on_request(qu_fits_cubes):
+    """Converting first must not change the answer, only where it is read from."""
+    plain = rmsynth_3d_from_fits(
+        qu_fits_cubes["q"],
+        qu_fits_cubes["u"],
+        stokes_i_file=qu_fits_cubes["i"],
+        stokes_i_snr_cut=None,
+        d_phi_radm2=D_PHI_RADM2,
+        phi_max_radm2=150.0,
+    )
+    converted = rmsynth_3d_from_fits(
+        qu_fits_cubes["q"],
+        qu_fits_cubes["u"],
+        stokes_i_file=qu_fits_cubes["i"],
+        stokes_i_snr_cut=None,
+        d_phi_radm2=D_PHI_RADM2,
+        phi_max_radm2=150.0,
+        convert_to_zarr=True,
+    )
+
+    # Named after the cube it came from, so two cubes cannot collide.
+    assert qu_fits_cubes["q"].with_suffix(".zarr").is_dir()
+    assert qu_fits_cubes["u"].with_suffix(".zarr").is_dir()
+    assert converted.fdf_dirty_cube.chunksize == plain.fdf_dirty_cube.chunksize
+    np.testing.assert_array_equal(
+        converted.fdf_dirty_cube.compute(), plain.fdf_dirty_cube.compute()
+    )

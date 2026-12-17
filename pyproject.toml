@@ -40,7 +40,7 @@ dependencies = [
 
 [project.optional-dependencies]
 io = [
-    "dafits[zarr]>=3.0.1",
+    "dafits[zarr]>=3.1",
 ]
 dev = [
     "rm-lite[io]",
