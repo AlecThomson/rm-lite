@@ -1961,3 +1961,91 @@ def test_rmsynth_3d_from_fits_names_the_io_extra_without_dafits(
         ModuleNotFoundError, match=r"needs dafits: pip install 'rm-lite\[io\]'"
     ):
         rmsynth_3d_from_fits(tmp_path / "q.fits", tmp_path / "u.fits")
+
+
+def test_read_image_refuses_a_table(tmp_path):
+    path = tmp_path / "table.fits"
+    column = fits.Column(name="FLUX", format="E", array=np.zeros(3))
+    fits.HDUList([fits.PrimaryHDU(), fits.BinTableHDU.from_columns([column])]).writeto(
+        path
+    )
+    with pytest.raises(TypeError, match="holds a table"):
+        _read_image(path)
+
+
+def test_rmsynth_3d_from_fits_refuses_more_than_three_long_axes(tmp_path):
+    path = tmp_path / "cube.fits"
+    write_cube(path, np.zeros((2, 3, 4, 5)))
+    with pytest.raises(ValueError, match="Expected a 3D"):
+        rmsynth_3d_from_fits(path, path)
+
+
+def test_rmsynth_3d_from_fits_needs_both_error_cubes(qu_fits_cubes):
+    with pytest.raises(ValueError, match="Must pass both Q and U error file"):
+        rmsynth_3d_from_fits(
+            qu_fits_cubes["q"],
+            qu_fits_cubes["u"],
+            stokes_q_error_file=qu_fits_cubes["q"],
+        )
+
+
+def test_rmsynth_3d_from_fits_takes_error_cubes_as_weights_on_request(
+    qu_fits_cubes, tmp_path, synthetic_cube
+):
+    """Weights of 4 give the FDF that errors of 0.5 do."""
+    header = fits.getheader(qu_fits_cubes["q"])
+    for name, value in (("error", 0.5), ("weight", 4.0)):
+        fits.PrimaryHDU(
+            np.full_like(synthetic_cube.stokes_q, value).astype(">f4"), header=header
+        ).writeto(tmp_path / f"{name}.fits")
+
+    def fdf(name: str, noise_files_are_weight: bool) -> NDArray[np.complex128]:
+        results = rmsynth_3d_from_fits(
+            qu_fits_cubes["q"],
+            qu_fits_cubes["u"],
+            stokes_q_error_file=tmp_path / f"{name}.fits",
+            stokes_u_error_file=tmp_path / f"{name}.fits",
+            noise_files_are_weight=noise_files_are_weight,
+            d_phi_radm2=D_PHI_RADM2,
+            phi_max_radm2=150.0,
+        )
+        return np.asarray(results.fdf_dirty_cube.compute())
+
+    np.testing.assert_allclose(fdf("weight", True), fdf("error", False))
+
+
+def test_rmsynth_3d_from_fits_reads_a_stokes_i_model_cube(
+    qu_fits_cubes, synthetic_cube
+):
+    """A model cube on disk gives the FDF the same model in memory does."""
+    model = qu_fits_cubes["i"].with_name("model.fits")
+    with fits.open(qu_fits_cubes["i"]) as hdul:
+        fits.PrimaryHDU(2 * hdul[0].data, header=hdul[0].header).writeto(model)
+    weight_arr = np.ones(synthetic_cube.freq_arr_hz.size)
+
+    from_fits = rmsynth_3d_from_fits(
+        qu_fits_cubes["q"],
+        qu_fits_cubes["u"],
+        stokes_i_model_file=model,
+        weight_arr=weight_arr,
+        d_phi_radm2=D_PHI_RADM2,
+        phi_max_radm2=150.0,
+    )
+    in_memory = rmsynth_3d(
+        stokes_q=da.from_array(synthetic_cube.stokes_q.astype(np.float32)),
+        stokes_u=da.from_array(synthetic_cube.stokes_u.astype(np.float32)),
+        freq_arr_hz=synthetic_cube.freq_arr_hz,
+        stokes_i_model=da.from_array(
+            np.full_like(synthetic_cube.stokes_q, 2, dtype=np.float32)
+        ),
+        weight_arr=weight_arr,
+        d_phi_radm2=D_PHI_RADM2,
+        phi_max_radm2=150.0,
+    )
+
+    np.testing.assert_allclose(
+        from_fits.fdf_dirty_cube.compute(),
+        in_memory.fdf_dirty_cube.compute(),
+        rtol=1e-5,
+        atol=1e-6,
+    )
