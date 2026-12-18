@@ -23,6 +23,7 @@ from rm_lite.utils.synthesis import (
     frame_with_schema,
     get_fdf_parameters,
     lambda2_to_freq,
+    sigma_add_schema,
 )
 
 rmclean_arrs_schema = pl.Schema(
@@ -183,7 +184,6 @@ def run_rmclean_from_synth(
         ),
         freq_arr_hz=column_array(stokes_i_arrs_df["freq_arr_hz"]),
         complex_pol_arr=column_array(stokes_i_arrs_df["complex_pol_arr"]),
-        complex_pol_error=column_array(stokes_i_arrs_df["complex_pol_error"]),
         lambda_sq_arr_m2=column_array(stokes_i_arrs_df["lambda_sq_arr_m2"]),
         lam_sq_0_m2=float(fdf_parameters["lam_sq_0_m2"].to_numpy().squeeze()),
         stokes_i_reference_flux=stokes_i_reference_flux,
@@ -193,7 +193,8 @@ def run_rmclean_from_synth(
             str(fdf_parameters["fit_function"].to_numpy().squeeze()),
         ),
         moment_threshold_snr=moment_threshold_snr,
-    )
+        # sigma_add depends only on the Q/U data, which RM-CLEAN does not change
+    ).hstack(rm_synth_1d_results.fdf_parameters.select(sigma_add_schema.names()))
 
     rmclean_arrs = frame_with_schema(
         rmclean_arrs_schema,
