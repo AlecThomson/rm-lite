@@ -36,7 +36,9 @@ from rm_lite.utils.synthesis import (
     get_mask_index,
     get_rmsf_nufft,
     lambda2_to_freq,
+    measure_qu_complexity,
     rmsynth_nufft,
+    sigma_add_schema,
     stokes_i_template,
 )
 
@@ -416,13 +418,36 @@ def _run_rmsynth(
         fwhm_rmsf_radm2=float(rmsf_result.fwhm_rmsf_arr),
         freq_arr_hz=stokes_data.freq_arr_hz,
         complex_pol_arr=stokes_data.complex_pol_arr,
-        complex_pol_error=stokes_data.complex_pol_error,
         lambda_sq_arr_m2=rmsynth_params.lambda_sq_arr_m2,
         lam_sq_0_m2=rmsynth_params.lam_sq_0_m2,
         stokes_i_reference_flux=stokes_i_reference_flux,
         theoretical_noise=theoretical_noise,
         fit_function=fit_options.fit_function,
         moment_threshold_snr=moment_threshold_snr,
+    )
+    # The dirty FDF peak is the least-squares Faraday-thin fit to the Q/U data,
+    # so it is the model sigma_add measures excess scatter against. Raw, not
+    # debiased: the fit to these data, not an estimate of the true amplitude.
+    # The peak is rescaled to flux above, so undo that to match the Q/U units.
+    pol_scale = 1.0 if ignore_stokes_i else stokes_i_reference_flux
+    sigma_add = measure_qu_complexity(
+        freq_arr_hz=stokes_data.freq_arr_hz,
+        complex_pol_arr=stokes_data.complex_pol_arr,
+        complex_pol_error=stokes_data.complex_pol_error,
+        frac_pol=float(fdf_parameters["peak_pi_fit"][0]) / pol_scale,
+        psi0_deg=float(fdf_parameters["peak_pa0_fit_deg"][0]),
+        rm_radm2=float(fdf_parameters["peak_rm_fit"][0]),
+    ).sigma_add_p
+    fdf_parameters = fdf_parameters.hstack(
+        frame_with_schema(
+            sigma_add_schema,
+            stokes_data.complex_pol_arr.dtype,
+            {
+                "sigma_add": sigma_add.sigma_add,
+                "sigma_add_minus": sigma_add.sigma_add_minus,
+                "sigma_add_plus": sigma_add.sigma_add_plus,
+            },
+        )
     )
     rmsyth_arrs = frame_with_schema(
         rmsyth_arrs_schema,

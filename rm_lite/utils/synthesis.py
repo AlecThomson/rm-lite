@@ -40,7 +40,6 @@ from rm_lite.utils.fitting import (
     FitResult,
     StokesIFitOptions,
     check_snr_cut_has_error,
-    fit_fdf,
     fit_rmsf,
     fit_sampled_peak,
     fit_stokes_i_model,
@@ -728,10 +727,9 @@ def calc_peak_stats(
 ) -> FaradayPeaks:
     """Angles, debiased intensity and errors for an already-located FDF peak.
 
-    Shared by the per-sightline Gaussian fit (`get_fdf_parameters`) and the
-    vectorised cube peak finder (`calc_faraday_peaks`), which differ only in how
-    they locate the peak. Scalars or arrays (numpy or dask); anything needing an
-    argument that was not given comes back NaN.
+    Shared by the per-sightline `get_fdf_parameters` and the vectorised cube
+    peak finder `calc_faraday_peaks`. Scalars or arrays (numpy or dask); anything
+    needing an argument that was not given comes back NaN.
 
     Args:
         peak_pi (float | NDArray[np.float64]): Peak polarised intensity, in FDF amplitude units.
@@ -814,7 +812,7 @@ def calc_faraday_peaks(
     The brightest sample and its two neighbours go to
     `rm_lite.utils.fitting.fit_sampled_peak`, which interpolates the peak
     sub-sample; `calc_peak_stats` then turns that peak into the angles and
-    errors, exactly as for the 1D Gaussian fit in `get_fdf_parameters`. Finding
+    errors, exactly as `get_fdf_parameters` does for one spectrum. Finding
     the peak here is elementwise plus a single reduction over the Faraday depth
     axis, so numpy or dask arrays of any dimensionality work, chunked however
     you like.
@@ -2346,20 +2344,16 @@ def frame_with_schema(
     rather than being trusted to arrive with it.
     """
     float_type = pl.Float32 if real_dtype(dtype) == np.float32 else pl.Float64
-    empty = pl.Schema(
+    target = pl.Schema(
         {
             name: float_type if field == pl.Float64 else field
             for name, field in schema.items()
         }
-    ).to_frame(eager=True)
-    if not data:
-        return empty
-    floats = {
-        name: field
-        for name, field in empty.schema.items()
-        if field in (pl.Float32, pl.Float64)
-    }
-    return empty.vstack(pl.DataFrame(data).cast(floats))
+    )
+    if data and all(np.ndim(value) == 0 for value in data.values()):
+        # A single row builds several times faster from a row than from columns
+        return pl.from_dicts([data], schema=target)
+    return pl.DataFrame(data or None, schema=target)
 
 
 fdf_params_schema = pl.Schema(
@@ -2392,9 +2386,6 @@ fdf_params_schema = pl.Schema(
         "median_d_freq_hz": pl.Float64,
         "frac_pol": pl.Float64,
         "frac_pol_error": pl.Float64,
-        "sigma_add": pl.Float64,
-        "sigma_add_minus": pl.Float64,
-        "sigma_add_plus": pl.Float64,
         "mom0": pl.Float64,
         "mom0_debias": pl.Float64,
         "mom0_error": pl.Float64,
@@ -2412,6 +2403,16 @@ fdf_params_schema = pl.Schema(
 )
 fdf_params_schema_df = fdf_params_schema.to_frame(eager=True)
 
+# Measured on the Q/U data rather than an FDF, so they sit apart from
+# `fdf_params_schema` and RM-CLEAN carries them over from RM-synthesis.
+sigma_add_schema = pl.Schema(
+    {
+        "sigma_add": pl.Float64,
+        "sigma_add_minus": pl.Float64,
+        "sigma_add_plus": pl.Float64,
+    }
+)
+
 
 def get_fdf_parameters(
     fdf_arr: NDArray[np.complexfloating],
@@ -2419,7 +2420,6 @@ def get_fdf_parameters(
     fwhm_rmsf_radm2: float,
     freq_arr_hz: NDArray[np.float64],
     complex_pol_arr: NDArray[np.complexfloating],
-    complex_pol_error: NDArray[np.complexfloating],
     lambda_sq_arr_m2: NDArray[np.float64],
     lam_sq_0_m2: float,
     stokes_i_reference_flux: float,
@@ -2449,17 +2449,17 @@ def get_fdf_parameters(
     else:
         peak_pi_index = int(np.nanargmax(abs_fdf_arr))
 
-    # Measure the RMS noise in the spectrum after masking the peak
+    # Measure the noise away from the peak, more than 2 RMSF widths from it,
+    # as RM-Tools does. With too little spectrum left, use all of it.
     d_phi = phi_arr_radm2[1] - phi_arr_radm2[0]
     mask = np.ones_like(phi_arr_radm2, dtype=bool)
-
     if peak_pi_index is not None:
-        mask[peak_pi_index] = False
-    fwhm_rmsf_arr_pix = fwhm_rmsf_radm2 / d_phi
-    for i in np.where(mask)[0]:
-        start = int(i - fwhm_rmsf_arr_pix / 2)
-        end = int(i + fwhm_rmsf_arr_pix / 2)
-        mask[start : end + 2] = False
+        half_width_pix = int(np.ceil(2 * fwhm_rmsf_radm2 / d_phi))
+        mask[
+            max(0, peak_pi_index - half_width_pix) : peak_pi_index + half_width_pix
+        ] = False
+    if mask.mean() < 0.3:
+        mask[:] = True
 
     # ignore mean of empty slice warning
     with warnings.catch_warnings():
@@ -2480,14 +2480,15 @@ def get_fdf_parameters(
         peak_rm_fit = np.nan
         peak_pi_fit_snr = np.nan
     else:
-        peak_pi_fit, peak_rm_fit, _ = fit_fdf(
-            fdf_to_fit_arr=abs_fdf_arr,
-            phi_arr_radm2=phi_arr_radm2,
-            fwhm_fdf_radm2=fwhm_rmsf_radm2,
-        )
+        peak = fit_sampled_peak(*fdf_arr[peak_pi_index - 1 : peak_pi_index + 2])
+        peak_pi_fit = float(peak.amplitude)
+        peak_rm_fit = float(phi_arr_radm2[peak_pi_index] + peak.offset * d_phi)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
-            peak_pi_fit_snr = peak_pi_fit / float(theoretical_noise.fdf_error_noise)
+            # numpy division, so zero noise (all-zero errors) gives inf, not an error
+            peak_pi_fit_snr = float(
+                np.divide(peak_pi_fit, theoretical_noise.fdf_error_noise)
+            )
 
     # In rare cases, a parabola can be fitted to the edge of the spectrum,
     # producing a unreasonably large RM and polarized intensity.
@@ -2526,15 +2527,6 @@ def get_fdf_parameters(
         threshold=moment_threshold,
     )
 
-    stokes_sigma_add = measure_qu_complexity(
-        freq_arr_hz=freq_arr_hz,
-        complex_pol_arr=complex_pol_arr,
-        complex_pol_error=complex_pol_error,
-        frac_pol=peak_pi_fit_debias / stokes_i_reference_flux,
-        psi0_deg=float(peak_stats.peak_pa0_deg),
-        rm_radm2=peak_rm_fit,
-    )
-
     return frame_with_schema(
         fdf_params_schema,
         complex_pol_arr.dtype,
@@ -2570,9 +2562,6 @@ def get_fdf_parameters(
             "frac_pol": peak_pi_fit_debias / stokes_i_reference_flux,
             "frac_pol_error": theoretical_noise.fdf_error_noise
             / stokes_i_reference_flux,
-            "sigma_add": stokes_sigma_add.sigma_add_p.sigma_add,
-            "sigma_add_minus": stokes_sigma_add.sigma_add_p.sigma_add_minus,
-            "sigma_add_plus": stokes_sigma_add.sigma_add_p.sigma_add_plus,
             "mom0": float(moments.mom0),
             "mom0_debias": float(moments.mom0_debias),
             "mom0_error": float(moments.mom0_error),

@@ -153,6 +153,44 @@ def test_run_rmsynth_follows_the_input_precision(
     assert np.isclose(clean.fdf_parameters["peak_rm_fit"][0], racs_model.rm, atol=1)
 
 
+def test_rmclean_keeps_the_synthesis_sigma_add(racs_data: MockData):
+    """sigma_add is a property of the Q/U data, so RM-CLEAN must not change it."""
+    # Two blended components, so the clean peak moves off the dirty one.
+    pol = 0.6 * np.exp(2j * 100 * racs_data.lsq) + 0.3 * np.exp(
+        2j * (150 * racs_data.lsq + 0.5)
+    )
+    noise = np.random.default_rng(42).normal(0, 0.05, (2, racs_data.freqs.size))
+    synth = run_rmsynth(
+        freq_arr_hz=racs_data.freqs,
+        complex_pol_arr=pol + noise[0] + 1j * noise[1],
+        complex_pol_error=np.full(racs_data.freqs.size, 0.05 + 0.05j),
+    )
+    clean = run_rmclean_from_synth(synth, auto_mask=3)
+
+    assert (
+        synth.fdf_parameters["peak_rm_fit"][0] != clean.fdf_parameters["peak_rm_fit"][0]
+    )
+    columns = ["sigma_add", "sigma_add_minus", "sigma_add_plus"]
+    sigma_add = synth.fdf_parameters.select(columns)
+    # Without Stokes I the thin model is in Q/U flux units, so sigma_add is defined.
+    assert np.isfinite(sigma_add.to_numpy()).all()
+    assert clean.fdf_parameters.select(columns).equals(sigma_add)
+
+
+def test_fdf_error_mad_matches_theoretical_noise(racs_data: MockData):
+    """On a noise-only spectrum, the MAD noise away from the peak is the theoretical noise."""
+    noise = np.random.default_rng(42).normal(0, 0.05, (2, racs_data.freqs.size))
+    synth = run_rmsynth(
+        freq_arr_hz=racs_data.freqs,
+        complex_pol_arr=noise[0] + 1j * noise[1],
+        complex_pol_error=np.full(racs_data.freqs.size, 0.05 + 0.05j),
+    )
+    params = synth.fdf_parameters
+    assert params["fdf_error_mad"][0] == pytest.approx(
+        params["fdf_error_noise"][0], rel=0.15
+    )
+
+
 def test_run_rmsynth(racs_data: MockData, racs_model: MockModel):
     complex_data = racs_data.stokes_q + 1j * racs_data.stokes_u
     complex_error = np.ones_like(racs_data.stokes_q) + 1j * np.ones_like(

@@ -52,6 +52,10 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
+          # Keep the downloaded wheels and the interpreter, so a cache hit
+          # installs without going back to PyPI
+          prune-cache: false
+          cache-python: true
           python-version: ${{ matrix.python-version }}
 
       # Coverage cannot trace compiled code, so run the kernels' own tests as
