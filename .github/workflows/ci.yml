@@ -38,11 +38,16 @@ jobs:
     name: Check Python ${{ matrix.python-version }} on ${{ matrix.runs-on }}
     runs-on: ${{ matrix.runs-on }}
     needs: [prek]
+    # The newest Python, prereleases included, is an early warning only
+    continue-on-error: ${{ matrix.python-version == 'latest' }}
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         runs-on: [ubuntu-latest]
+        include:
+          - python-version: latest
+            runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v7
@@ -56,7 +61,17 @@ jobs:
           # installs without going back to PyPI
           prune-cache: false
           cache-python: true
-          python-version: ${{ matrix.python-version }}
+          python-version:
+            ${{ matrix.python-version != 'latest' && matrix.python-version || ''
+            }}
+
+      - name: Pick the newest Python uv can install
+        if: matrix.python-version == 'latest'
+        run: |
+          latest=$(uv python list --only-downloads --output-format json \
+            | jq -r '[.[] | select(.implementation == "cpython" and .variant == "default")][0].version')
+          echo "Using Python $latest"
+          echo "UV_PYTHON=$latest" >> "$GITHUB_ENV"
 
       # Coverage cannot trace compiled code, so run the kernels' own tests as
       # plain Python once
@@ -75,13 +90,14 @@ jobs:
           junit_family=legacy
 
       - name: Upload coverage reports to Codecov
+        if: matrix.python-version != 'latest'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           slug: AlecThomson/rm-lite
 
       - name: Upload test results to Codecov
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.python-version != 'latest' }}
         uses: codecov/test-results-action@v1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
