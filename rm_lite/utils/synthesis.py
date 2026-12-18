@@ -2485,7 +2485,10 @@ def get_fdf_parameters(
         peak_rm_fit = float(phi_arr_radm2[peak_pi_index] + peak.offset * d_phi)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
-            peak_pi_fit_snr = peak_pi_fit / float(theoretical_noise.fdf_error_noise)
+            # numpy division, so zero noise (all-zero errors) gives inf, not an error
+            peak_pi_fit_snr = float(
+                np.divide(peak_pi_fit, theoretical_noise.fdf_error_noise)
+            )
 
     # In rare cases, a parabola can be fitted to the edge of the spectrum,
     # producing a unreasonably large RM and polarized intensity.
