@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import warnings
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from enum import IntEnum
@@ -87,17 +86,6 @@ class StokesIFitOptions:
                 f"model_floor_sigma must be non-negative, got {self.model_floor_sigma}."
             )
             raise ValueError(msg)
-
-
-class FDFFitResult(NamedTuple):
-    """Results of a Gaussian FDF fit"""
-
-    amplitude_fit: float
-    """Amplitude of the best fit model"""
-    mean_fit: float
-    """Mean (Faraday depth) of the best fit model"""
-    stddev_fit: float
-    """Standard deviation (Faraday depth) of the best fit model"""
 
 
 def fwhm_to_sigma(fwhm: float) -> float:
@@ -208,52 +196,6 @@ def fit_rmsf(
     return sigma_to_fwhm(popt[0])
 
 
-def fit_fdf(
-    fdf_to_fit_arr: NDArray[np.float64],
-    phi_arr_radm2: NDArray[np.float64],
-    fwhm_fdf_radm2: float,
-) -> FDFFitResult:
-    d_phi = phi_arr_radm2[1] - phi_arr_radm2[0]
-    mask = np.zeros_like(phi_arr_radm2, dtype=bool)
-    mask[np.argmax(fdf_to_fit_arr)] = 1
-    fwhm_fdf_arr_pix = fwhm_fdf_radm2 / d_phi
-    fwhm_fdf_arr_pix /= 2  # fit within half the FWHM
-    for i in np.where(mask)[0]:
-        start = int(i - fwhm_fdf_arr_pix / 2)
-        end = int(i + fwhm_fdf_arr_pix / 2)
-        mask[start : end + 2] = True
-
-    amplitude_guess = float(np.nanmax(fdf_to_fit_arr[mask]))
-    mean_guess = float(phi_arr_radm2[mask][np.argmax(fdf_to_fit_arr[mask])])
-    stddev_guess = fwhm_to_sigma(fwhm_fdf_radm2)
-    if mask.sum() > 1:
-        # pcov is discarded, so a "covariance could not be estimated" warning on a
-        # near-flat (depolarised) peak is irrelevant here; the params still fit.
-        # Fit the offset from the peak sample: curve_fit's derivative steps scale
-        # with each parameter, so a mean starting near zero (the phi = 0 sample
-        # is ~1e-12) would never move.
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", optimize.OptimizeWarning)
-            popt, _ = optimize.curve_fit(
-                gaussian,
-                phi_arr_radm2[mask] - mean_guess,
-                fdf_to_fit_arr[mask],
-                p0=[amplitude_guess, 0.0, stddev_guess],
-            )
-        logger.debug(f"Fit results: {popt}")
-        amplitude_fit, offset_fit, stddev_fit = popt
-        mean_fit = mean_guess + offset_fit
-    else:
-        msg = "Can't fit single data point - just returning peak"
-        logger.warning(msg)
-        amplitude_fit, mean_fit, stddev_fit = amplitude_guess, mean_guess, stddev_guess
-    return FDFFitResult(
-        amplitude_fit=amplitude_fit,
-        mean_fit=mean_fit,
-        stddev_fit=stddev_fit,
-    )
-
-
 class SampledPeakFit(NamedTuple):
     """Sub-sample peak from the three samples straddling it."""
 
@@ -275,8 +217,7 @@ def fit_sampled_peak(
     A parabola through the three amplitudes gives the peak amplitude and its
     offset from the middle sample; the samples themselves are interpolated
     linearly to that offset, so the phase comes along. Elementwise, so one peak
-    or a whole cube of them (numpy or dask) costs the same code, which is what
-    makes this the cheap alternative to `fit_fdf`'s per-spectrum Gaussian fit.
+    or a whole cube of them (numpy or dask) costs the same code.
 
     Everything is NaN where the three samples do not describe a maximum: a curve
     that does not turn over, or a non-finite sample.

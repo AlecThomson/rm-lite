@@ -177,6 +177,20 @@ def test_rmclean_keeps_the_synthesis_sigma_add(racs_data: MockData):
     assert clean.fdf_parameters.select(columns).equals(sigma_add)
 
 
+def test_fdf_error_mad_matches_theoretical_noise(racs_data: MockData):
+    """On a noise-only spectrum, the MAD noise away from the peak is the theoretical noise."""
+    noise = np.random.default_rng(42).normal(0, 0.05, (2, racs_data.freqs.size))
+    synth = run_rmsynth(
+        freq_arr_hz=racs_data.freqs,
+        complex_pol_arr=noise[0] + 1j * noise[1],
+        complex_pol_error=np.full(racs_data.freqs.size, 0.05 + 0.05j),
+    )
+    params = synth.fdf_parameters
+    assert params["fdf_error_mad"][0] == pytest.approx(
+        params["fdf_error_noise"][0], rel=0.15
+    )
+
+
 def test_run_rmsynth(racs_data: MockData, racs_model: MockModel):
     complex_data = racs_data.stokes_q + 1j * racs_data.stokes_u
     complex_error = np.ones_like(racs_data.stokes_q) + 1j * np.ones_like(

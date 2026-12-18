@@ -7,7 +7,6 @@ from typing import Literal, NamedTuple, cast
 import numpy as np
 import polars as pl
 from numpy.typing import NDArray
-from scipy import interpolate
 
 from rm_lite.tools_1d.rmsynth import RMSynth1DResults
 from rm_lite.utils.arrays import column_array
@@ -120,14 +119,14 @@ def run_rmclean_from_synth(
         f"Auto mask: {mask:0.2f}, Auto threshold: {threshold:0.2f}, Max iterations: {max_iter}, Gain: {gain}"
     )
 
-    stokes_i_model = interpolate.interp1d(
-        stokes_i_arrs_df["freq_arr_hz"],
-        stokes_i_arrs_df["stokes_i_model_arr"],
-    )
-
+    freq_arr_hz = column_array(stokes_i_arrs_df["freq_arr_hz"])
+    # np.interp needs ascending frequency, and the band may be stored descending
+    freq_order = np.argsort(freq_arr_hz)
     stokes_i_reference_flux = float(
-        stokes_i_model(
-            lambda2_to_freq(float(fdf_parameters["lam_sq_0_m2"].to_numpy()[0]))
+        np.interp(
+            lambda2_to_freq(float(fdf_parameters["lam_sq_0_m2"].to_numpy()[0])),
+            freq_arr_hz[freq_order],
+            column_array(stokes_i_arrs_df["stokes_i_model_arr"])[freq_order],
         )
     )
 
@@ -182,7 +181,7 @@ def run_rmclean_from_synth(
         fwhm_rmsf_radm2=float(
             column_array(fdf_parameters["fwhm_rmsf_radm2"]).squeeze()
         ),
-        freq_arr_hz=column_array(stokes_i_arrs_df["freq_arr_hz"]),
+        freq_arr_hz=freq_arr_hz,
         complex_pol_arr=column_array(stokes_i_arrs_df["complex_pol_arr"]),
         lambda_sq_arr_m2=column_array(stokes_i_arrs_df["lambda_sq_arr_m2"]),
         lam_sq_0_m2=float(fdf_parameters["lam_sq_0_m2"].to_numpy().squeeze()),
@@ -216,8 +215,8 @@ def run_rmclean_from_synth(
         {
             "mask": mask,
             "threshold": threshold,
-            "n_iter": clean_iter_arr,
-            "n_sub_minor_iter": sub_minor_iter_arr,
+            "n_iter": clean_iter_arr.item(),
+            "n_sub_minor_iter": sub_minor_iter_arr.item(),
         },
     )
 
