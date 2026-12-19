@@ -54,6 +54,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Resolve "latest" before the main setup-uv step, so its cache key names
+      # the Python that actually runs
+      - uses: astral-sh/setup-uv@v7
+        if: matrix.python-version == 'latest'
+        with:
+          enable-cache: false
+
+      - name: Pick the newest stable Python uv can install
+        id: latest
+        if: matrix.python-version == 'latest'
+        run: |
+          latest=$(uv python list --only-downloads --output-format json \
+            | jq -r '[.[] | select(.implementation == "cpython" and .variant == "default" and (.version | test("^[0-9.]+$")))][0].version')
+          echo "Using Python $latest"
+          echo "version=$latest" >> "$GITHUB_OUTPUT"
+
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
@@ -62,16 +78,7 @@ jobs:
           prune-cache: false
           cache-python: true
           python-version:
-            ${{ matrix.python-version != 'latest' && matrix.python-version || ''
-            }}
-
-      - name: Pick the newest stable Python uv can install
-        if: matrix.python-version == 'latest'
-        run: |
-          latest=$(uv python list --only-downloads --output-format json \
-            | jq -r '[.[] | select(.implementation == "cpython" and .variant == "default" and (.version | test("^[0-9.]+$")))][0].version')
-          echo "Using Python $latest"
-          echo "UV_PYTHON=$latest" >> "$GITHUB_ENV"
+            ${{ steps.latest.outputs.version || matrix.python-version }}
 
       # Coverage cannot trace compiled code, so run the kernels' own tests as
       # plain Python once
