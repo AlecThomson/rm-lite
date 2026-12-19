@@ -38,7 +38,7 @@ jobs:
     name: Check Python ${{ matrix.python-version }} on ${{ matrix.runs-on }}
     runs-on: ${{ matrix.runs-on }}
     needs: [prek]
-    # The newest Python, prereleases included, is an early warning only
+    # The newest stable Python is an early warning only
     continue-on-error: ${{ matrix.python-version == 'latest' }}
     strategy:
       fail-fast: false
@@ -65,11 +65,11 @@ jobs:
             ${{ matrix.python-version != 'latest' && matrix.python-version || ''
             }}
 
-      - name: Pick the newest Python uv can install
+      - name: Pick the newest stable Python uv can install
         if: matrix.python-version == 'latest'
         run: |
           latest=$(uv python list --only-downloads --output-format json \
-            | jq -r '[.[] | select(.implementation == "cpython" and .variant == "default")][0].version')
+            | jq -r '[.[] | select(.implementation == "cpython" and .variant == "default" and (.version | test("^[0-9.]+$")))][0].version')
           echo "Using Python $latest"
           echo "UV_PYTHON=$latest" >> "$GITHUB_ENV"
 
