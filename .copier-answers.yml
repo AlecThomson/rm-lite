@@ -1,0 +1,19 @@
+# Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
+_commit: v1.0.1
+_src_path: gh:AlecThomson/python-template
+author_email: alec.thomson@csiro.au
+author_name: Alec Thomson
+cli: false
+codecov: true
+copyright_year: '2025'
+default_branch: main
+description: A mini versions of RM-Tools
+docs: true
+github_owner: AlecThomson
+github_repo: rm-lite
+layout: flat
+license: MIT
+min_python: '3.11'
+notebooks: true
+package_name: rm_lite
+project_name: rm-lite

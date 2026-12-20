@@ -1,89 +1,20 @@
-See the [Scientific Python Developer Guide][spc-dev-intro] for a detailed
-description of best practices for developing scientific packages.
+# Contributing
 
-[spc-dev-intro]: https://learn.scientific-python.org/development/
-
-# Quick development
-
-The fastest way to start with development is to use nox. If you don't have nox,
-you can use `pipx run nox` to run it without installing, or `pipx install nox`.
-If you don't have pipx (pip for applications), then you can install with
-`pip install pipx` (the only case were installing an application with regular
-pip is reasonable). If you use macOS, then pipx and nox are both in brew, use
-`brew install pipx nox`.
-
-To use, run `nox`. This will lint and test using every installed version of
-Python on your system, skipping ones that are not installed. You can also run
-specific jobs:
-
-```console
-$ nox -s lint  # Lint only
-$ nox -s tests  # Python tests
-$ nox -s docs -- --serve  # Build and serve the docs
-$ nox -s build  # Make an SDist and wheel
-```
-
-Nox handles everything for you, including setting up an temporary virtual
-environment for each run.
-
-# Setting up a development environment manually
-
-You can set up a development environment by running:
+Set up a development environment with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-python3 -m venv .venv
-source ./.venv/bin/activate
-pip install -v -e .[dev]
+uv sync
+uv run prek install
 ```
 
-If you have the
-[Python Launcher for Unix](https://github.com/brettcannon/python-launcher), you
-can instead do:
+Run the checks and tests:
 
 ```bash
-py -m venv .venv
-py -m install -v -e .[dev]
+uv run prek run --all-files
+uv run pytest
 ```
 
-# Pre-commit
-
-You should prepare prek, which will help you by checking that commits pass
-required checks:
-
-```bash
-pip install prek # or brew install prek on macOS
-prek install # Will install a pre-commit hook into the git repo
-```
-
-You can also/alternatively run `prek run` (changes only) or
-`prek run --all-files` to check even without installing the hook.
-
-# Testing
-
-Use pytest to run the unit checks:
-
-```bash
-pytest
-```
-
-# Coverage
-
-Use pytest-cov to generate coverage reports:
-
-```bash
-pytest --cov=rm-lite
-```
-
-# Building docs
-
-You can build the docs using:
-
-```bash
-nox -s docs
-```
-
-You can see a preview with:
-
-```bash
-nox -s docs -- --serve
-```
+CI runs the same checks, then the tests on every supported Python. Tooling is
+shared with other projects through
+[python-template](https://github.com/AlecThomson/python-template), so changes
+to shared configuration belong there.

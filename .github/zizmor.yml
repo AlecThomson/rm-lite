@@ -1,0 +1,7 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # The shared CI workflow is pinned to its major version tag on purpose:
+        # moving the tag rolls out CI changes to every project
+        AlecThomson/python-template/*: ref-pin

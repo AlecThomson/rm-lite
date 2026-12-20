@@ -48,13 +48,13 @@ a while._
 
 PyPI release:
 
-```
+```bash
 pip install rm-lite
 ```
 
 Current GitHub `main` commit:
 
-```
+```bash
 pip install git+https://github.com/AlecThomson/rm-lite.git
 ```
 
@@ -63,7 +63,7 @@ stores on disk (`rm_lite.tools_3d.rmsynth.rmsynth_3d_from_fits`), install the
 `io` extra, which reads them with
 [dafits](https://github.com/AlecThomson/da-fits):
 
-```
+```bash
 pip install "rm-lite[io]"
 ```
 

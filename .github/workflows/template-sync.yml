@@ -1,0 +1,69 @@
+name: Template sync
+
+# Pulls the latest python-template release into this repo with `copier update`
+# and opens a PR. Copier does a three-way merge, so local changes survive;
+# conflicts are left inline and fail the merge-conflict hook.
+#
+# PRs opened with the default GITHUB_TOKEN do not trigger CI. Set the
+# TEMPLATE_APP_CLIENT_ID variable and TEMPLATE_APP_PRIVATE_KEY secret (a GitHub
+# App with contents, pull requests and workflows write access) so they do.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions: {}
+
+jobs:
+  sync:
+    name: Sync with python-template
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        if: vars.TEMPLATE_APP_CLIENT_ID != ''
+        with:
+          client-id: ${{ vars.TEMPLATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TEMPLATE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+
+      - name: Update from template
+        id: update
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          before=$(grep '^_commit:' .copier-answers.yml)
+          uvx copier update --defaults --conflict inline --skip-tasks
+          after=$(grep '^_commit:' .copier-answers.yml)
+          echo "version=${after#_commit: }" >> "$GITHUB_OUTPUT"
+          if [ "$before" != "$after" ]; then uv lock; fi
+
+      - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          token: ${{ steps.app.outputs.token || github.token }}
+          branch: template-sync
+          delete-branch: true
+          commit-message: "chore: sync with python-template ${{ steps.update.outputs.version }}"
+          title: "chore: sync with python-template ${{ steps.update.outputs.version }}"
+          labels: template-sync
+          body: |
+            Updates this repo from [python-template](https://github.com/AlecThomson/python-template/releases).
+
+            Copier merged the template changes with local edits. If any file has
+            conflict markers, the prek merge-conflict check fails: resolve them on
+            this branch and push.

@@ -6,17 +6,17 @@ build-backend = "hatchling.build"
 name = "rm-lite"
 dynamic = ["version"]
 description = "A mini versions of RM-Tools"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "Alec Thomson", email = "alec.thomson@csiro.au" },
 ]
-license.file = "LICENSE"
-readme = "README.md"
 requires-python = ">=3.11"
 classifiers = [
-    "Development Status :: 1 - Planning",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: BSD License",
     "Operating System :: OS Independent",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
@@ -44,50 +44,76 @@ dependencies = [
 io = [
     "dafits[zarr]>=3.2",
 ]
-dev = [
+
+[project.urls]
+Homepage = "https://github.com/AlecThomson/rm-lite"
+"Bug Tracker" = "https://github.com/AlecThomson/rm-lite/issues"
+Changelog = "https://github.com/AlecThomson/rm-lite/releases"
+Documentation = "https://rm-lite.readthedocs.io"
+
+[dependency-groups]
+test = [
+    "pytest>=9",
+    "pytest-cov>=7",
+    "pytest-randomly>=4",
+    "pytest-xdist>=3.8",
+    "nbconvert>=7",
+    # Tests run the example notebooks
     "rm-lite[io]",
-    "ruff",
-    "pytest",
-    "pytest-cov",
-    "pytest-xdist",
-    "nox",
-    "nbconvert",
-    "jupyter",
-    "ipython",
-    "matplotlib",
-    "prek>=0.4.6",
     "distributed",
+    "ipython",
+    "jupyter",
+    "matplotlib",
+]
+lint = [
+    "mypy>=2",
+    "prek>=0.6",
+    "ruff>=0.17",
+    "ty>=1.5",
+    "scipy-stubs",
+    "types-tqdm",
+]
+dev = [
+    { include-group = "test" },
+    { include-group = "lint" },
 ]
 docs = [
     "rm-lite[io]",
-    "sphinx>=7.0",
-    "sphinx_copybutton",
-    "sphinx_autodoc_typehints",
-    "furo>=2023.08.17",
-    "sphinx-autoapi",
-    "myst-nb>=1.3",
+    "distributed",
     "jupyter",
     "matplotlib",
-    "distributed",
+    "furo>=2025",
+    "myst-nb>=1.3",
+    "sphinx>=8",
+    "sphinx-autoapi>=3.6",
+    "sphinx-autodoc-typehints>=3",
+    "sphinx-copybutton>=0.5",
 ]
 
 [tool.hatch]
 version.source = "vcs"
 build.hooks.vcs.version-file = "rm_lite/_version.py"
 
-[tool.hatch.envs.default]
-features = ["test"]
-scripts.test = "pytest {args}"
+[tool.uv]
+# Rebuild the editable install when commits or tags change, so the hatch-vcs
+# version stays current
+cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
+
+[tool.ruff]
+extend-exclude = ["rm_lite/_version.py"]
 
 [tool.ruff.lint]
 extend-select = [
-    "B",        # flake8-bugbear
-    "I",        # isort
     "ARG",      # flake8-unused-arguments
+    "B",        # flake8-bugbear
     "C4",       # flake8-comprehensions
     "EM",       # flake8-errmsg
-    "ICN",      # flake8-import-conventions
+    "EXE",      # flake8-executable
     "G",        # flake8-logging-format
+    "I",        # isort
+    "ICN",      # flake8-import-conventions
+    "NPY",      # NumPy specific rules
+    "PD",       # pandas-vet
     "PGH",      # pygrep-hooks
     "PIE",      # flake8-pie
     "PL",       # pylint
@@ -99,30 +125,25 @@ extend-select = [
     "T20",      # flake8-print
     "UP",       # pyupgrade
     "YTT",      # flake8-2020
-    "EXE",      # flake8-executable
-    "NPY",      # NumPy specific rules
-    "PD",       # pandas-vet
 ]
 ignore = [
     "PLR09",    # Too many <...>
     "PLR2004",  # Magic value used in comparison
-    "ISC001",   # Conflicts with formatter
 ]
 isort.required-imports = ["from __future__ import annotations"]
-# Uncomment if using a _compat.typing backport
-# typing-modules = ["cutout_fits._compat.typing"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["T20"]
-"noxfile.py" = ["T20"]
-"docs/examples/**" = ["T20"]
+"docs/**" = ["T20"]
 
 [tool.mypy]
 files = ["rm_lite", "tests"]
-warn_unused_configs = true
+# python_version is left to the running interpreter, so stubs that use newer
+# syntax (numpy, scipy-stubs) still parse
 strict = true
-enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+warn_unused_configs = true
 warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 
@@ -132,8 +153,18 @@ disallow_untyped_defs = true
 disallow_incomplete_defs = true
 
 [[tool.mypy.overrides]]
-module = ["astropy.*", "finufft.*"]
+# Untyped or partly typed libraries, treated as Any
+module = [
+    "astropy.*",
+    "dafits.*",
+    "dask.*",
+    "finufft.*",
+    "numba.*",
+    "polars.*",
+    "zarr.*",
+]
 ignore_missing_imports = true
+follow_imports = "skip"
 
 [[tool.mypy.overrides]]
 # dask.array's public API (map_blocks, to_delayed, from_delayed, block,
@@ -153,31 +184,78 @@ warn_return_any = false
 module = ["test_examples"]
 disallow_untyped_calls = false
 
+[tool.ty.src]
+include = ["rm_lite", "tests"]
 
-[tool.typos.default.extend-identifiers]
-arange = "arange"
+# Backlog from adopting ty (about 200 findings, mostly numpy and dask call
+# signatures): report as warnings without failing. Move rules back to errors
+# as they are cleared.
+[tool.ty.rules]
+invalid-argument-type = "warn"
+invalid-assignment = "warn"
+invalid-explicit-return = "warn"
+missing-attribute = "warn"
+missing-module-member = "warn"
+missing-union-attribute = "warn"
+no-matching-overload = "warn"
+not-callable = "warn"
+not-subscriptable = "warn"
+too-many-positional-arguments = "warn"
+unknown-argument = "warn"
 
-[tool.codespell]
-skip = "uv.lock"
+[tool.ty.terminal]
+error-on-warning = false
 
 
-[tool.pytest.ini_options]
-minversion = "6.0"
+[tool.pytest]
+minversion = "9.0"
 addopts = ["-ra", "-n", "auto", "--showlocals", "--strict-markers", "--strict-config"]
 markers = ["slow_uncompiled: too slow to run with NUMBA_DISABLE_JIT"]
 xfail_strict = true
-filterwarnings = [
-    "error",
-]
-log_cli_level = "INFO"
-testpaths = [
-    "tests",
-]
-
+filterwarnings = ["error"]
+log_level = "INFO"
+testpaths = ["tests"]
 
 [tool.coverage]
-run.source = ["rm_lite"]
+run.source_pkgs = ["rm_lite"]
+run.omit = ["*/_version.py"]
 report.exclude_also = [
     '\.\.\.',
     'if typing.TYPE_CHECKING:',
+]
+
+[tool.typos.files]
+extend-exclude = ["uv.lock"]
+
+[tool.typos.default.extend-words]
+# Common in scientific Python, not typos
+arange = "arange"
+comput = "comput"
+nd = "nd"
+writeable = "writeable"
+
+[tool.typos.default]
+extend-ignore-identifiers-re = ["CLEANed"]
+
+[tool.rumdl]
+# MyST, so Sphinx directives such as ```{toctree} are left alone
+flavor = "myst"
+# Prose is wrapped by hand
+disable = ["MD013"]
+# Vendored licence texts
+exclude = ["external/"]
+
+[tool.repo-review]
+ignore = [
+    "PY007",   # uv run replaces a task runner such as nox
+    "GH200",   # Dependabot runs for uv; actions are owned by the template
+    "GH210",   # Action versions are maintained by python-template
+    "GH212",   # As above
+    "PC110",   # ruff format runs from the project env (uv run), not ruff-pre-commit
+    "PC140",   # mypy and ty run from the project env (uv run)
+    "PC170",   # No rST; docs are markdown
+    "PC190",   # ruff check runs from the project env (uv run)
+    "PC901",   # pre-commit.ci only; prek runs in CI instead
+    "PC902",   # As above
+    "PC903",   # As above
 ]

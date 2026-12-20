@@ -15,7 +15,7 @@ Use `uv run` for everything. Never call `pytest`/`mypy`/`ruff` bare.
 
 ## Verify gate (run before calling any task done)
 
-```
+```bash
 uv run pytest tests/<touched modules>
 uv run prek run --hook-stage manual --all-files
 ```
@@ -66,3 +66,11 @@ terms an astronomer uses. No bold in prose, no sales language ("wins", "buys
 you", "safe to leave on"), no invented jargon ("floor", "support", "knob",
 "point-safe"), and no history of the code ("as before this option existed").
 Stale docs are worse than no docs.
+
+## Template
+
+This repo is generated from
+[python-template](https://github.com/AlecThomson/python-template) with Copier.
+Tooling config (prek hooks, ruff, mypy, ty, pytest, CI and CD) comes from the
+template and arrives in "Template sync" PRs. Change shared tooling in the
+template, not here, unless it is specific to this project.
