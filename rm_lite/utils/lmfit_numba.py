@@ -42,7 +42,7 @@ class LMFit(NamedTuple):
     """Whether the fit converged; if not, scipy's fit is the one to use"""
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _robust_cost(
     params: NDArray[np.float64],
     basis: NDArray[np.float64],
@@ -112,7 +112,7 @@ def _robust_cost(
     return _RobustCost(cost, sigma_resid, scaled_resid, jac)
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def lm_fit(
     x_arr: NDArray[np.float64],
     stokes_i_arr: NDArray[np.float64],
@@ -198,7 +198,7 @@ def lm_fit(
     return LMFit(params, pcov, bool(np.all(np.isfinite(pcov))))
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _curve_fit_pcov(jac: NDArray[np.float64]) -> NDArray[np.float64]:
     """Covariance as `curve_fit` makes it: the Moore-Penrose inverse of J^T J,
     dropping tiny singular values.

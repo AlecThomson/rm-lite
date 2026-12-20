@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum, StrEnum
-from typing import Any, Literal, NamedTuple, TypeAlias, TypeVar, get_args
+from typing import Any, Literal, NamedTuple, TypeAlias, TypeVar, cast, get_args
 
 import numba
 import numpy as np
@@ -494,7 +494,7 @@ class Peaks(NamedTuple):
     """Whether the mask has any channel"""
 
 
-@numba.njit(cache=True, nogil=True, inline="always")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, inline="always")  # type: ignore[untyped-decorator]
 def abs_sq(value: complex) -> float:
     """|value|**2 in float64, which cannot overflow for complex64.
 
@@ -508,7 +508,7 @@ def abs_sq(value: complex) -> float:
     return float(re * re + im * im)
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def find_peaks(
     resid: NDArray[np.complexfloating],
     mask: NDArray[np.bool_],
@@ -551,7 +551,7 @@ def find_peaks(
                 value = value - component * rmsf[chan + offset]
                 resid[chan] = value
             amp_sq = abs_sq(value)
-            global_sq = amp_sq if amp_sq > global_sq else global_sq
+            global_sq = max(global_sq, amp_sq)
             if subtract and threshold_mask_update:
                 mask[chan] = mask_original[chan] and amp_sq > threshold_sq
             if mask[chan]:
@@ -565,7 +565,7 @@ def find_peaks(
     return Peaks(mask_sq, mask_index, global_sq, mask_any)
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def offsource_rms(
     resid: NDArray[np.complexfloating], mask: NDArray[np.bool_], max_samples: int = 0
 ) -> float:
@@ -596,7 +596,7 @@ def offsource_rms(
     return float(1.4826 * nb_median(np.abs(pooled - nb_median(pooled))))
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def seed_index(
     resid: NDArray[np.complexfloating], cap: NDArray[np.bool_], floor: float
 ) -> int:
@@ -627,7 +627,7 @@ def seed_index(
     return -1
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def _grow_adaptive_mask(
     spectrum: _HogbomSpectrum, mask: NDArray[np.bool_], options: HogbomOptions
 ) -> None:
@@ -661,7 +661,7 @@ def _grow_adaptive_mask(
     mask[:] = grown
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def hogbom_minor_loop(
     spectrum: _HogbomSpectrum,
     mask: NDArray[np.bool_],
@@ -780,7 +780,7 @@ def hogbom_minor_loop(
     return _LoopResults(model, iter_count, stop, best_peak, best_iter)
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def clark_minor_loop(
     spectrum: _HogbomSpectrum,
     mask: NDArray[np.bool_],
@@ -910,7 +910,7 @@ def clark_minor_loop(
     return _LoopResults(model, iter_count, stop, best_peak, best_iter)
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def minor_loop_spectrum(
     spectrum: _HogbomSpectrum, options: HogbomOptions
 ) -> _HogbomSpectrumResults:
@@ -972,7 +972,7 @@ def minor_loop_spectrum(
     )
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def _minor_loop_spectra(
     batch: _HogbomBatch,
     settings: _HogbomSettings,
@@ -1023,7 +1023,7 @@ def _minor_loop_spectra(
         results.n_start[spec] = result.n_start
 
 
-@numba.njit(cache=True, nogil=True, parallel=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, parallel=True)  # type: ignore[untyped-decorator]
 def _minor_loop_spectra_parallel(
     batch: _HogbomBatch, settings: _HogbomSettings, results: _HogbomBatchResults
 ) -> None:
@@ -1533,8 +1533,10 @@ def rmclean(
         if rm_synth_arrays.fdf_mask_arr is None
         else nd_to_two_d(rm_synth_arrays.fdf_mask_arr)
     )
+    # Without the cast mypy narrows each branch to its own list type and tqdm
+    # yields their join, object
     for pix_idx in tqdm(
-        pixel_groups,
+        cast("Sequence[int | NDArray[np.intp]]", pixel_groups),
         file=TQDM_OUT,
         leave=False,
         # tqdm.auto uses the notebook widget in Jupyter, which ignores `file`

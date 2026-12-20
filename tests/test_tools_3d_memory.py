@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
+
 from rm_lite.tools_3d.rmsynth import target_chunk_mb_for_worker
 
 if TYPE_CHECKING:

@@ -7,6 +7,7 @@ from typing import NamedTuple
 import numpy as np
 import pytest
 from numpy.typing import NDArray
+
 from rm_lite.utils.synthesis import (
     FDFOptions,
     WeightType,

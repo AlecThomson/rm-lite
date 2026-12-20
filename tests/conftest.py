@@ -8,6 +8,7 @@ import dask.array as da
 import numpy as np
 import pytest
 from astropy.io import fits
+
 from rm_lite.utils import fitting
 from rm_lite.utils.lmfit_numba import LMFit, ModelSettings
 

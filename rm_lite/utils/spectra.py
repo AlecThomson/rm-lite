@@ -100,7 +100,10 @@ def faraday_slab_spectrum(
     """
     rotation = _rotation(lambda_sq_arr_m2, psi0_deg, rm_radm2)
     envelope = _burn_envelope("slab", lambda_sq_arr_m2, delta_rm_radm2)
-    return (frac_pol * rotation * envelope).astype(np.complex128)
+    spectrum: NDArray[np.complex128] = (frac_pol * rotation * envelope).astype(
+        np.complex128
+    )
+    return spectrum
 
 
 def faraday_gaussian_spectrum(
@@ -124,4 +127,7 @@ def faraday_gaussian_spectrum(
     """
     rotation = _rotation(lambda_sq_arr_m2, psi0_deg, rm_radm2)
     envelope = _burn_envelope("gauss", lambda_sq_arr_m2, sigma_rm_radm2)
-    return (frac_pol * rotation * envelope).astype(np.complex128)
+    spectrum: NDArray[np.complex128] = (frac_pol * rotation * envelope).astype(
+        np.complex128
+    )
+    return spectrum

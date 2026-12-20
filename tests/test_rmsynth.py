@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 import pytest
 from numpy.typing import NDArray
+
 from rm_lite.tools_1d.rmclean import run_rmclean_from_synth
 from rm_lite.tools_1d.rmsynth import run_rmsynth
 from rm_lite.utils import clean as clean_mod
@@ -422,7 +423,9 @@ def test_stokes_i_terms_describe_the_fitted_model():
     ref_freq_hz = float(lambda2_to_freq(float(np.mean(lsq))))
     flux, alpha = 3.4, -0.9
     stokes_i = flux * (freq_arr_hz / ref_freq_hz) ** alpha
-    complex_pol = 0.4 * stokes_i * np.exp(2j * (60.0 * lsq + 0.3))
+    complex_pol = (0.4 * stokes_i * np.exp(2j * (60.0 * lsq + 0.3))).astype(
+        np.complex128
+    )
 
     results = run_rmsynth(
         freq_arr_hz=freq_arr_hz,
@@ -462,7 +465,9 @@ def test_stokes_i_terms_empty_for_a_supplied_model():
     freq_arr_hz = (np.arange(744, 1032, 4) * 1e6).astype(np.float64)
     lsq = freq_to_lambda2(freq_arr_hz)
     stokes_i_model = np.full_like(freq_arr_hz, 2.0)
-    complex_pol = 0.4 * stokes_i_model * np.exp(2j * (30.0 * lsq))
+    complex_pol = (0.4 * stokes_i_model * np.exp(2j * (30.0 * lsq))).astype(
+        np.complex128
+    )
 
     results = run_rmsynth(
         freq_arr_hz=freq_arr_hz,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+
 from rm_lite.utils.arrays import (
     arange,
     nb_median,

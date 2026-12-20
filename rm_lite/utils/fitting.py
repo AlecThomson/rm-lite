@@ -67,7 +67,8 @@ class StokesIFitOptions:
 
     def __post_init__(self) -> None:
         if self.fit_function not in ("log", "linear"):
-            msg = f"fit_function must be 'log' or 'linear', got {self.fit_function!r}."
+            # Runtime check for untyped callers; mypy sees it as unreachable
+            msg = f"fit_function must be 'log' or 'linear', got {self.fit_function!r}."  # type: ignore[unreachable]
             raise ValueError(msg)
         if self.snr_cut is not None and self.snr_cut < 0:
             msg = f"snr_cut must be non-negative, got {self.snr_cut}."
@@ -76,7 +77,7 @@ class StokesIFitOptions:
             msg = f"n_error_samples must be >= 1, got {self.n_error_samples}."
             raise ValueError(msg)
         if self.robust_loss not in ("cauchy", "linear"):
-            msg = f"robust_loss must be 'cauchy' or 'linear', got {self.robust_loss!r}."
+            msg = f"robust_loss must be 'cauchy' or 'linear', got {self.robust_loss!r}."  # type: ignore[unreachable]
             raise ValueError(msg)
         if self.f_scale <= 0:
             msg = f"f_scale must be positive, got {self.f_scale}."
@@ -114,7 +115,7 @@ def gaussian_integrand(
 
 def gaussian(
     x: NDArray[np.float64],
-    amplitude: float | complex,
+    amplitude: complex,
     mean: float | NDArray[np.float64],
     stddev: float | None = None,
     fwhm: float | None = None,
@@ -340,7 +341,7 @@ class SpectraFit(NamedTuple):
     """`FitStatus`"""
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _eval_model(
     params: NDArray[np.float64], x_arr: NDArray[np.float64], settings: ModelSettings
 ) -> NDArray[np.float64]:
@@ -368,7 +369,7 @@ def _eval_model(
     return model
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _robust_aic(
     sigma_resid: NDArray[np.float64], n_params: int, f_scale: float
 ) -> float:
@@ -394,7 +395,7 @@ def _robust_aic(
     return float(aic_lsq(float(np.sum(sigma_resid**2)), n_params, sigma_resid.size))
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def aic_lsq(ssr: float, n_params: int, n_samples: int) -> float:
     """AIC of a least-squares fit, as astropy's `akaike_info_criterion_lsq`.
 
@@ -416,7 +417,7 @@ def aic_lsq(ssr: float, n_params: int, n_samples: int) -> float:
     return float(aic)
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _best_aic_index(aics: NDArray[np.float64], n_param: NDArray[np.int64]) -> int:
     """Occam's razor on AIC: the lowest, then the fewest parameters within 2 of
     it; the fewest parameters if none can be scored.
@@ -438,7 +439,7 @@ def _best_aic_index(aics: NDArray[np.float64], n_param: NDArray[np.int64]) -> in
     return int(candidates[np.argmin(n_param[candidates])])
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _spectral_index(
     models: NDArray[np.float64], freq_arr_hz: NDArray[np.float64], ref_freq_hz: float
 ) -> NDArray[np.float64]:
@@ -479,7 +480,7 @@ def _spectral_index(
     return alpha
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _fittable_channels(
     stokes_i_arr: NDArray[np.float64], stokes_i_error_arr: NDArray[np.float64]
 ) -> NDArray[np.bool_]:
@@ -502,7 +503,7 @@ def _fittable_channels(
     return np.isfinite(stokes_i_arr) & weightable
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _initial_guess(
     stokes_i_arr: NDArray[np.float64], n_param: int
 ) -> NDArray[np.float64]:
@@ -532,7 +533,7 @@ class _FitWeights(NamedTuple):
     """Model and loss, linear when unweighted"""
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _fit_weights(
     stokes_i_error_arr: NDArray[np.float64], settings: ModelSettings
 ) -> _FitWeights:
@@ -565,7 +566,7 @@ class _SpectrumFit(NamedTuple):
     """Their covariance, if fitted"""
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _fit_spectrum(
     stokes_i_arr: NDArray[np.float64],
     stokes_i_error_arr: NDArray[np.float64],
@@ -600,7 +601,7 @@ def _fit_spectrum(
         return _SpectrumFit(FitStatus.SKIPPED, np.empty(0), np.empty((0, 0)))
     weights = _fit_weights(e_good, options.model)
     # Every order up to |fit_order| when it is negative
-    first = 0 if options.fit_order < 0 else options.fit_order
+    first = max(options.fit_order, 0)
     aics = np.full(n_coeff, np.inf)
     fits = []
     for order in range(first, n_coeff):
@@ -631,7 +632,7 @@ def _fit_spectrum(
     return _SpectrumFit(FitStatus.FITTED, fit.popt, fit.pcov)
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _empty_spectra_fit(n_spec: int, n_freq: int, n_coeff: int) -> SpectraFit:
     """A `SpectraFit` with every spectrum skipped.
 
@@ -653,7 +654,7 @@ def _empty_spectra_fit(n_spec: int, n_freq: int, n_coeff: int) -> SpectraFit:
     )
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _record_fit(
     fit: SpectraFit,
     spec: int,
@@ -694,7 +695,7 @@ def _record_fit(
     fit.coeff_error[spec, : popt.size] = np.sqrt(np.diag(pcov))
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def fit_stokes_i_spectra(
     spectra: StokesISpectra, options: SpectraFitOptions
 ) -> SpectraFit:
@@ -741,7 +742,8 @@ def _model_settings(
         ModelSettings: The model, and `f_scale`, or 0 for a linear loss.
     """
     if robust_loss not in ("cauchy", "linear"):
-        msg = f"robust_loss must be 'cauchy' or 'linear', got {robust_loss!r}."
+        # Runtime check for untyped callers; mypy sees it as unreachable
+        msg = f"robust_loss must be 'cauchy' or 'linear', got {robust_loss!r}."  # type: ignore[unreachable]
         raise ValueError(msg)
     return ModelSettings(
         fit_function == "log", f_scale if robust_loss == "cauchy" else 0.0
@@ -902,7 +904,7 @@ def dynamic_fit(
     return fit_results[bestest_aic_idx]
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _stokes_i_snr(i_spec: NDArray[np.float64], e_spec: NDArray[np.float64]) -> float:
     """Frequency-averaged Stokes I SNR: `median(I) * sqrt(n) / median(error)`.
 
@@ -968,7 +970,7 @@ def model_noise_floor(stokes_i_error_arr: ArrayLike | None, sigma: float) -> flo
     )
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _noise_floor(stokes_i_error_arr: NDArray[np.float64], sigma: float) -> float:
     """Flux `sigma` times the band-averaged noise, `median(error)/sqrt(n)`.
 
@@ -982,7 +984,7 @@ def _noise_floor(stokes_i_error_arr: NDArray[np.float64], sigma: float) -> float
     return float(sigma * nb_median(stokes_i_error_arr[usable]) / np.sqrt(n))
 
 
-@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[untyped-decorator]
 def _model_is_usable(model: NDArray[np.float64], noise_floor: float = 0.0) -> bool:
     """Whether a Stokes I model can safely divide Q/U: finite, and never below
     `noise_floor` or outside what float32 can hold.

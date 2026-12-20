@@ -9,13 +9,14 @@ from typing import Any, NamedTuple
 import numpy as np
 import pytest
 from numpy.typing import NDArray
+from tqdm import trange
+
 from rm_lite.utils.logging import logger
 from rm_lite.utils.synthesis import (
     get_rmsf_nufft,
     make_double_phi_arr,
     rmsynth_nufft,
 )
-from tqdm import trange
 
 
 class FakeData(NamedTuple):
@@ -337,7 +338,7 @@ def test_rmsynth(fake_data: FakeData, dtype: type[np.floating]) -> None:
     logger.info(msg)
 
     tick = time()
-    FDFcube_old, lam0Sq_m2_old = do_rmsynth_planes_old(  # type: ignore[no-untyped-call]
+    FDFcube_old, _lam0Sq_m2_old = do_rmsynth_planes_old(  # type: ignore[no-untyped-call]
         dataQ=fake_data.stokes_q,
         dataU=fake_data.stokes_u,
         lambdaSqArr_m2=fake_data.lsq,
@@ -356,7 +357,7 @@ def test_rmsynth(fake_data: FakeData, dtype: type[np.floating]) -> None:
 def test_rmsf(fake_data: FakeData, dtype: type[np.floating]):
     """The NUFFT RMSF matches a double-precision DFT to the data's precision."""
     tick = time()
-    RMSFcube, phi2Arr, fwhmRMSFArr, statArr = get_rmsf_nufft(
+    RMSFcube, phi2Arr, fwhmRMSFArr, _statArr = get_rmsf_nufft(
         lambda_sq_arr_m2=fake_data.lsq,
         phi_arr_radm2=fake_data.phis,
         weight_arr=fake_data.weights.astype(dtype),
@@ -367,7 +368,7 @@ def test_rmsf(fake_data: FakeData, dtype: type[np.floating]):
     logger.info(msg)
 
     tick = time()
-    RMSFcube_old, phi2Arr_old, fwhmRMSFArr_old, statArr_old = get_rmsf_planes_old(  # type: ignore[no-untyped-call]
+    RMSFcube_old, phi2Arr_old, fwhmRMSFArr_old, _statArr_old = get_rmsf_planes_old(  # type: ignore[no-untyped-call]
         lambdaSqArr_m2=fake_data.lsq,
         phiArr_radm2=fake_data.phis,
         weightArr=fake_data.weights,

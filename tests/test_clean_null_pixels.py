@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 import pytest
 from numpy.typing import NDArray
+
 from rm_lite.utils import clean as clean_mod
 from rm_lite.utils.clean import (
     CleanProgress,

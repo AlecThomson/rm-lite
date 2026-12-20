@@ -7,10 +7,11 @@ from typing import TYPE_CHECKING, Any
 import dask.array as da
 import numpy as np
 import pytest
-import rm_lite.tools_3d.rmclean as rmclean3d_mod
-import rm_lite.utils.fitting as fitting_mod
 from dask.base import compute
 from numpy.typing import NDArray
+
+import rm_lite.tools_3d.rmclean as rmclean3d_mod
+import rm_lite.utils.fitting as fitting_mod
 from rm_lite.tools_1d.rmsynth import run_rmsynth
 from rm_lite.tools_3d.rmsynth import RMSynth3DResults, rmsynth_3d
 from rm_lite.utils.fitting import StokesIFitOptions, field_spectral_index

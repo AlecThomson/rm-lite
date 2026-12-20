@@ -13,14 +13,15 @@ import dafits.zarr
 import dask.array as da
 import numpy as np
 import pytest
-import rm_lite.tools_3d.rmclean as rmclean3d_mod
-import rm_lite.tools_3d.rmsynth as rmsynth3d_mod
-import rm_lite.utils.clean as clean_mod
 import zarr
 from astropy.io import fits
 from astropy.io.fits import Header
 from dask.base import compute
 from numpy.typing import NDArray
+
+import rm_lite.tools_3d.rmclean as rmclean3d_mod
+import rm_lite.tools_3d.rmsynth as rmsynth3d_mod
+import rm_lite.utils.clean as clean_mod
 from rm_lite.tools_1d.rmsynth import run_rmsynth
 from rm_lite.tools_3d.rmclean import (
     RMClean3DResults,
@@ -1358,7 +1359,7 @@ def test_rmclean_rejects_an_rmsf_it_cannot_use(
 
     # Chunked differently from the FDF, so block N of each would be different
     # pixels.
-    with pytest.raises(ValueError, match="identical .*spatial chunking"):
+    with pytest.raises(ValueError, match=r"identical .*spatial chunking"):
         clean_with(rmsf_cube.rechunk({1: 1, 2: 1}))
 
     # Split along Faraday depth: CLEAN indexes the RMSF by the FDF's block index, so

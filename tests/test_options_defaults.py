@@ -7,6 +7,7 @@ import inspect
 from typing import Any
 
 import pytest
+
 from rm_lite.tools_1d.rmclean import run_rmclean_from_synth as run_rmclean_from_synth_1d
 from rm_lite.tools_1d.rmsynth import run_rmsynth
 from rm_lite.tools_3d.rmclean import run_rmclean

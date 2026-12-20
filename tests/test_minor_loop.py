@@ -11,6 +11,8 @@ from typing import Any, Literal, TypeAlias
 import numpy as np
 import pytest
 from numpy.typing import NDArray
+from scipy.ndimage import binary_dilation
+
 from rm_lite.utils import clean
 from rm_lite.utils.clean import (
     CleanProgress,
@@ -35,7 +37,6 @@ from rm_lite.utils.clean import (
 )
 from rm_lite.utils.logging import quiet_logs
 from rm_lite.utils.simulate import Component, FDFSpec, simulate_fdf
-from scipy.ndimage import binary_dilation
 
 Source: TypeAlias = Literal["noise", "point", "pair", "extended"]
 MaskMode: TypeAlias = Literal["adaptive", "threshold", "fixed"]

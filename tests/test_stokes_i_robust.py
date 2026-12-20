@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 from astropy.stats import akaike_info_criterion_lsq
 from numpy.typing import NDArray
+from scipy import optimize
+
 from rm_lite.utils.fitting import (
     RobustLoss,
     StokesIFitOptions,
@@ -16,7 +18,6 @@ from rm_lite.utils.fitting import (
     static_fit,
     stokes_i_snr,
 )
-from scipy import optimize
 
 if TYPE_CHECKING:
     from collections.abc import Callable

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from numpy.random import Generator
 from numpy.typing import NDArray
+
 from rm_lite.utils.clean import restore_model
 from rm_lite.utils.fitting import (
     StokesIFitOptions,
@@ -544,7 +545,9 @@ def gradient_rm_cube(
     rm_map = np.broadcast_to(np.linspace(-80, 80, nx), (ny, nx))
     psi0 = 0.5
     profile = gaussian(phi_arr[:, None, None], 1.0, rm_map[None], fwhm=fwhm)
-    fdf = profile * np.exp(2j * (psi0 + rm_map[None] * lam_sq_0_m2))
+    fdf = (profile * np.exp(2j * (psi0 + rm_map[None] * lam_sq_0_m2))).astype(
+        np.complex128
+    )
     fdf += rng.normal(0, 0.02, fdf.shape) + 1j * rng.normal(0, 0.02, fdf.shape)
     return fdf, phi_arr, lam_sq_0_m2, np.sum(profile, axis=0)
 

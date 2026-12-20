@@ -13,6 +13,8 @@ import numpy as np
 import pytest
 from astropy.stats import akaike_info_criterion_lsq
 from numpy.typing import ArrayLike
+from scipy import stats
+
 from rm_lite.utils import fitting
 from rm_lite.utils.fitting import (
     FitStatus,
@@ -25,7 +27,6 @@ from rm_lite.utils.fitting import (
     static_fit,
 )
 from rm_lite.utils.lmfit_numba import ModelSettings, lm_fit
-from scipy import stats
 
 pytestmark = [
     pytest.mark.filterwarnings("ignore::scipy.optimize.OptimizeWarning"),

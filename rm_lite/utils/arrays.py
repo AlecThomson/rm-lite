@@ -184,9 +184,9 @@ def two_d_to_nd(
 
 # from https://stackoverflow.com/questions/50299172/range-or-numpy-arange-with-end-limit-include
 def arange(
-    start: float | int,
-    stop: float | int,
-    step: float | int,
+    start: float,
+    stop: float,
+    step: float,
     rtol: float = 1e-05,
     atol: float = 1e-08,
     include_start: bool = True,
@@ -226,7 +226,7 @@ def arange(
     return arr
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def nb_partition(arr: NDArray[np.floating], kth: int) -> None:
     """In-place `arr.partition(kth)`, by Floyd-Rivest selection.
 
@@ -293,7 +293,7 @@ def nb_partition(arr: NDArray[np.floating], kth: int) -> None:
         sampled[depth - 1] = False
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def nb_median(arr: NDArray[np.floating]) -> float:
     """`np.median` of a 1D array.
 
@@ -326,7 +326,7 @@ def nb_median(arr: NDArray[np.floating]) -> float:
     return float((work[:half].max() + work[half]) / 2)
 
 
-@numba.njit(cache=True, nogil=True)  # type: ignore[misc]
+@numba.njit(cache=True, nogil=True)  # type: ignore[untyped-decorator]
 def nb_nanargmax_abs(arr: NDArray[np.complexfloating]) -> NDArray[np.int64]:
     """`np.nanargmax(np.abs(arr), axis=-1)`, one row at a time.
 

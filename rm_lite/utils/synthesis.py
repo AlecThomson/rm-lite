@@ -1080,11 +1080,10 @@ def debias_fdf(
 def get_mask_index(
     stokes_data: StokesData,
 ) -> NDArray[np.bool_]:
-    return cast(
-        "NDArray[np.bool_]",
+    return (
         np.isfinite(stokes_data.complex_pol_arr)
         & np.isfinite(stokes_data.complex_pol_error)
-        & np.isfinite(stokes_data.freq_arr_hz),
+        & np.isfinite(stokes_data.freq_arr_hz)
     )
 
 
@@ -1654,9 +1653,8 @@ def lam_sq_0_per_pixel(
     """
     lambda_sq_b = broadcast_over_channels(lambda_sq_arr_m2, weight_arr)
     with np.errstate(divide="ignore", invalid="ignore"):
-        return cast(
-            "NDArray[np.float64]",
-            np.nansum(weight_arr * lambda_sq_b, axis=0) / np.nansum(weight_arr, axis=0),
+        return np.nansum(weight_arr * lambda_sq_b, axis=0) / np.nansum(
+            weight_arr, axis=0
         )
 
 
@@ -2288,7 +2286,8 @@ def get_rmsf_nufft(
                     fitting_size=rmsf_fitting_size,
                 )
                 fit_status = True
-            except Exception as e:
+            # Any fit failure falls back to the theoretical FWHM
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Failed to fit RMSF at pixel {i}: {e}")
                 logger.warning("Setting RMSF FWHM to default value.")
                 fitted_rmsf = fwhm_rmsf_radm2
