@@ -568,7 +568,8 @@ def _stokes_i_terms_batch(
         )
     n_terms = np.where(np.isfinite(order_arr), order_arr + 1, 0).astype(int)
     row, term = np.nonzero(np.arange(len(names))[np.newaxis, :] < n_terms[:, None])
-    return pl.DataFrame({"spectrum": spectrum.gather(row)}).hstack(
+    # Indexed, not `gather`, which returns None under Python 3.15 with polars 1.42
+    return pl.DataFrame({"spectrum": spectrum[row]}).hstack(
         frame_with_schema(
             stokes_i_terms_schema,
             dtype,
