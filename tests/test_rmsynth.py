@@ -28,6 +28,7 @@ from rm_lite.utils.synthesis import (
     lambda2_to_freq,
     make_phi_arr,
     rmsynth_nufft,
+    sigma_add_schema,
 )
 
 
@@ -914,3 +915,27 @@ def test_rmclean_batch_rows_are_the_1d_results(
             atol=1e-9,
             err_msg=name,
         )
+
+
+def test_sigma_add_skips_channels_synthesis_drops() -> None:
+    """A channel with only Q flagged is dropped by synthesis, so sigma_add drops
+    its U as well, in 1D and in a batch."""
+    data = noisy_batch()
+    q_only = data.complex_pol_arr.copy()
+    q_only.real[2, :30] = np.nan
+    both = data.complex_pol_arr.copy()
+    both[2, :30] = complex(np.nan, np.nan)
+    columns = sigma_add_schema.names()
+
+    def one(pol: NDArray[np.complex128]) -> pl.DataFrame:
+        return run_rmsynth(
+            data.freq_arr_hz, pol[2], data.complex_pol_error[2]
+        ).fdf_parameters.select(columns)
+
+    def batch(pol: NDArray[np.complex128]) -> pl.DataFrame:
+        return run_rmsynth_batch(
+            data.freq_arr_hz, pol, data.complex_pol_error
+        ).fdf_parameters.select(columns)
+
+    assert one(q_only).equals(one(both))
+    assert batch(q_only).equals(batch(both))

@@ -484,7 +484,10 @@ def _run_rmsynth(
         pol_scale = 1.0 if ignore_stokes_i else stokes_i_reference_flux
         sigma_add = measure_qu_complexity(
             freq_arr_hz=stokes_data.freq_arr_hz,
-            complex_pol_arr=stokes_data.complex_pol_arr,
+            # Only the channels synthesis used, Q and U together
+            complex_pol_arr=np.where(
+                no_nan_idx, stokes_data.complex_pol_arr, complex(np.nan, np.nan)
+            ),
             complex_pol_error=stokes_data.complex_pol_error,
             frac_pol=fdf_parameters["peak_pi_fit"].item() / pol_scale,
             psi0_deg=fdf_parameters["peak_pa0_fit_deg"].item(),
@@ -785,7 +788,8 @@ def run_rmsynth_batch(
         pol_scale = ref_flux_arr if has_stokes_i else 1.0
         sigma_add = measure_qu_complexity(
             freq_arr_hz=freq_arr_hz,
-            complex_pol_arr=frac_pol_arr,
+            # Only the channels synthesis used, Q and U together
+            complex_pol_arr=np.where(flag_arr, frac_pol_arr, complex(np.nan, np.nan)),
             complex_pol_error=frac_pol_error,
             frac_pol=fdf_parameters["peak_pi_fit"].to_numpy() / pol_scale,
             psi0_deg=fdf_parameters["peak_pa0_fit_deg"].to_numpy(),
