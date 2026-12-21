@@ -9,7 +9,8 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Let runs on main finish: a cancelled run turns the README badge to failing
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   # Many color libraries just need this to be set to any value, but at least
