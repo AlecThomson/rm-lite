@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import threading
 
-from rm_lite.utils.logging import get_logger, logger, quiet_logs
+from rm_lite.utils.logging import TqdmToLogger, get_logger, logger, quiet_logs
+from tqdm import tqdm
 
 
 def test_quiet_logs_restores_level() -> None:
@@ -76,3 +77,15 @@ def test_quiet_logs_concurrent_callers_do_not_under_suppress(caplog) -> None:
 
     assert strict_saw_level == [logging.ERROR]
     assert "should be suppressed by the concurrent ERROR scope" not in caplog.text
+
+
+def test_progress_bars_write_through_the_logger(caplog) -> None:
+    with caplog.at_level(logging.INFO, logger="rm-lite"):
+        for _ in tqdm(
+            range(3),
+            desc="Counting",
+            file=TqdmToLogger(logger, level=logging.INFO),
+            mininterval=0,
+        ):
+            pass
+    assert "Counting" in caplog.text
