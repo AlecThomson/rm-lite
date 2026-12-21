@@ -1246,3 +1246,14 @@ def test_joint_sigma_add_recovers_the_injected_scatter() -> None:
     np.testing.assert_allclose(joint.sigma_add_p.sigma_add, 2.0, rtol=0.1)
     assert np.median(joint.sigma_add_p.sigma_add_minus) < 2.0
     assert np.median(joint.sigma_add_p.sigma_add_plus) > 2.0
+
+
+def test_a_zero_error_gives_nan_sigma_add() -> None:
+    """Q and U errors of zero leave nothing to normalise by: NaN, quietly."""
+    freq_arr_hz, data, _ = thin_spectra(excess=0.0, n_spec=1)
+    result = measure_qu_complexity(
+        freq_arr_hz, data[0], np.full(288, 1.0 + 0.0j), 20.0, 30.0, 50.0
+    )
+    assert np.isfinite(result.sigma_add_q.sigma_add)
+    assert np.isnan(result.sigma_add_u.sigma_add)
+    assert np.isnan(result.sigma_add_p.sigma_add)

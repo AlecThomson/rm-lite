@@ -2632,33 +2632,33 @@ def calculate_sigma_add(
     """
     y = np.asarray(norm_resid, dtype=np.float64)
     with warnings.catch_warnings():
-        # An all-NaN spectrum gives a NaN posterior
+        # A spectrum with no finite channels, or a zero error, gives NaN
         warnings.simplefilter("ignore", category=RuntimeWarning)
         n_valid = np.sum(np.isfinite(y), axis=-1, keepdims=True)
         sum_sq = np.nansum(y**2, axis=-1, keepdims=True)
         # From near zero to the range of the data and its unit error bars
         y_range = np.nanmax(y, axis=-1) - np.nanmin(y, axis=-1) + 2.0
-    sigma_add_arr = np.linspace(y_range / n_samples, y_range, n_samples, axis=-1)
-    var_total = 1.0 + sigma_add_arr**2
-    # The (2 pi)^(-n/2) of eq. 15 is the same at every sigma_add, so the
-    # normalisation takes it
-    ln_prob = (
-        -np.log(sigma_add_arr)
-        - 0.5 * n_valid * np.log(var_total)
-        - 0.5 * sum_sq / var_total
-    )
-    prob = np.exp(ln_prob - np.max(ln_prob, axis=-1, keepdims=True))
-    total = np.sum(prob, axis=-1, keepdims=True)
-    d_sigma_add = sigma_add_arr[..., 1:2] - sigma_add_arr[..., :1]
-    cdf = np.cumsum(prob, axis=-1) / total
-    return SigmaAdd(
-        sigma_add=cdf_percentile(sigma_add_arr, cdf, 50.0),
-        sigma_add_plus=cdf_percentile(sigma_add_arr, cdf, 84.27),
-        sigma_add_minus=cdf_percentile(sigma_add_arr, cdf, 15.72),
-        sigma_add_arr=sigma_add_arr,
-        pdf=prob / (total * d_sigma_add),
-        cdf=cdf,
-    )
+        sigma_add_arr = np.linspace(y_range / n_samples, y_range, n_samples, axis=-1)
+        var_total = 1.0 + sigma_add_arr**2
+        # The (2 pi)^(-n/2) of eq. 15 is the same at every sigma_add, so the
+        # normalisation takes it
+        ln_prob = (
+            -np.log(sigma_add_arr)
+            - 0.5 * n_valid * np.log(var_total)
+            - 0.5 * sum_sq / var_total
+        )
+        prob = np.exp(ln_prob - np.max(ln_prob, axis=-1, keepdims=True))
+        total = np.sum(prob, axis=-1, keepdims=True)
+        d_sigma_add = sigma_add_arr[..., 1:2] - sigma_add_arr[..., :1]
+        cdf = np.cumsum(prob, axis=-1) / total
+        return SigmaAdd(
+            sigma_add=cdf_percentile(sigma_add_arr, cdf, 50.0),
+            sigma_add_plus=cdf_percentile(sigma_add_arr, cdf, 84.27),
+            sigma_add_minus=cdf_percentile(sigma_add_arr, cdf, 15.72),
+            sigma_add_arr=sigma_add_arr,
+            pdf=prob / (total * d_sigma_add),
+            cdf=cdf,
+        )
 
 
 def measure_qu_complexity(
