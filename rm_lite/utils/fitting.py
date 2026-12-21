@@ -29,8 +29,8 @@ ModelErrorType: TypeAlias = Literal["monte_carlo", "linear"]
 
 class StokesIModel(Protocol):
     def __call__(
-        self, x: NDArray[np.float64], *params: float | NDArray[np.float64]
-    ) -> NDArray[np.float64]: ...
+        self, x: NDArray[np.floating], *params: float | NDArray[np.floating]
+    ) -> NDArray[np.floating]: ...
 
 
 class FitResult(NamedTuple):
@@ -65,9 +65,7 @@ class StokesIFitOptions:
     f_scale: float = 3.0
     """How far, in sigma, before a channel is downweighted. Flat from 1 to 10"""
     model_floor_sigma: float = 0.01
-    """Reject a model dipping this many sigma below the band-averaged Stokes I
-    noise (see `model_noise_floor`): 3D blanks the pixel, 1D leaves Q/U
-    uncorrected. 0 disables"""
+    """Reject a model this many sigma below the Stokes I noise; 0 disables"""
 
     def __post_init__(self) -> None:
         if self.fit_function not in ("log", "linear"):
@@ -123,12 +121,12 @@ def gaussian_integrand(
 
 
 def gaussian(
-    x: NDArray[np.float64],
+    x: NDArray[np.floating],
     amplitude: float | complex,
-    mean: float | NDArray[np.float64],
+    mean: float | NDArray[np.floating],
     stddev: float | None = None,
     fwhm: float | None = None,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     if stddev is None and fwhm is None:
         msg = "Must provide either stddev or fwhm."
         raise ValueError(msg)
@@ -141,11 +139,11 @@ def gaussian(
 
 
 def unit_gaussian(
-    x: NDArray[np.float64],
+    x: NDArray[np.floating],
     mean: float,
     stddev: float | None = None,
     fwhm: float | None = None,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     if stddev is None and fwhm is None:
         msg = "Must provide either stddev or fwhm."
         raise ValueError(msg)
@@ -158,8 +156,8 @@ def unit_gaussian(
 
 
 def unit_centred_gaussian(
-    x: NDArray[np.float64], stddev: float | None = None, fwhm: float | None = None
-) -> NDArray[np.float64]:
+    x: NDArray[np.floating], stddev: float | None = None, fwhm: float | None = None
+) -> NDArray[np.floating]:
     if stddev is None and fwhm is None:
         msg = "Must provide either stddev or fwhm."
         raise ValueError(msg)
@@ -172,16 +170,15 @@ def unit_centred_gaussian(
 
 
 def fit_rmsf(
-    rmsf_to_fit_arr: NDArray[np.float64],
-    phi_double_arr_radm2: NDArray[np.float64],
+    rmsf_to_fit_arr: NDArray[np.floating],
+    phi_double_arr_radm2: NDArray[np.floating],
     fwhm_rmsf_radm2: float,
     fitting_size: float = 1.25,
 ) -> float:
     """FWHM of a Gaussian fitted to the RMSF main lobe.
 
-    The fit spans `fitting_size` times `fwhm_rmsf_radm2`, cut short at the
-    lobe's first minimum on each side so no sidelobe gets in (cf. WSClean's
-    `-beam-fitting-size`).
+    Fits over `fitting_size` times `fwhm_rmsf_radm2`, stopping at the first
+    minimum on each side, as WSClean's `-beam-fitting-size`.
     """
     rmsf_to_fit_arr = rmsf_to_fit_arr / np.nanmax(rmsf_to_fit_arr)
     d_phi = phi_double_arr_radm2[1] - phi_double_arr_radm2[0]
@@ -209,9 +206,9 @@ def fit_rmsf(
 class SampledPeakFit(NamedTuple):
     """Sub-sample peak from the three samples straddling it."""
 
-    amplitude: NDArray[np.float64]
+    amplitude: NDArray[np.floating]
     """Interpolated peak amplitude"""
-    offset: NDArray[np.float64]
+    offset: NDArray[np.floating]
     """Peak position in samples from the middle one, within [-0.5, 0.5]"""
     value: NDArray[np.complexfloating]
     """The sampled curve interpolated to `offset`, phase kept"""
@@ -222,15 +219,11 @@ def fit_sampled_peak(
     at: NDArray[np.complexfloating],
     above: NDArray[np.complexfloating],
 ) -> SampledPeakFit:
-    """Fit a peak sub-sample from the three samples straddling it.
+    """Refine a peak from the three samples about it.
 
-    A parabola through the three amplitudes gives the peak amplitude and its
-    offset from the middle sample; the samples themselves are interpolated
-    linearly to that offset, so the phase comes along. Elementwise, so one peak
-    or a whole cube of them (numpy or dask) costs the same code.
-
-    Everything is NaN where the three samples do not describe a maximum: a curve
-    that does not turn over, or a non-finite sample.
+    A parabola through the amplitudes gives the peak and its offset, and the
+    complex samples are interpolated to that offset for the phase. Elementwise,
+    for numpy or dask. NaN where the samples do not turn over or are not finite.
     """
     amp_below, amp_at, amp_above = np.abs(below), np.abs(at), np.abs(above)
     # A real maximum curves down, so a non-negative curvature is not a peak.
@@ -247,8 +240,8 @@ def fit_sampled_peak(
 
 def polynomial(order: int) -> StokesIModel:
     def poly_func(
-        x: NDArray[np.float64], *params: float | NDArray[np.float64]
-    ) -> NDArray[np.float64]:
+        x: NDArray[np.floating], *params: float | NDArray[np.floating]
+    ) -> NDArray[np.floating]:
         if len(params) != order + 1:
             msg = f"Polynomial function of order {order} requires {order + 1} parameters, {len(params)} given."
             raise ValueError(msg)
@@ -259,8 +252,8 @@ def polynomial(order: int) -> StokesIModel:
 
 def power_law(order: int) -> StokesIModel:
     def power_func(
-        x: NDArray[np.float64], *params: float | NDArray[np.float64]
-    ) -> NDArray[np.float64]:
+        x: NDArray[np.floating], *params: float | NDArray[np.floating]
+    ) -> NDArray[np.floating]:
         if len(params) != order + 1:
             msg = f"Power law function of order {order} requires {order + 1} parameters, {len(params)} given."
             raise ValueError(msg)
@@ -270,10 +263,10 @@ def power_law(order: int) -> StokesIModel:
 
 
 def _eval_model_at(
-    params: tuple[float | NDArray[np.float64], ...],
-    x: NDArray[np.float64],
+    params: tuple[float | NDArray[np.floating], ...],
+    x: NDArray[np.floating],
     log_model: bool,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """`_eval_model` in NumPy for the model functions, so it broadcasts"""
     # Uncompiled (NUMBA_DISABLE_JIT), _eval_model is the function itself
     py_eval_model = getattr(_eval_model, "py_func", _eval_model)
@@ -283,7 +276,7 @@ def _eval_model_at(
 
 
 def best_aic_func(
-    aics: NDArray[np.float64], n_param: NDArray[np.integer[Any]]
+    aics: NDArray[np.floating], n_param: NDArray[np.integer[Any]]
 ) -> tuple[float, int, int]:
     """Find the best AIC for a set of AICs using Occam's razor."""
     best_aic_idx = _best_aic_index(
@@ -310,13 +303,13 @@ class FitStatus(IntEnum):
 class StokesISpectra(NamedTuple):
     """Stokes I spectra for `fit_stokes_i_spectra`, one per row"""
 
-    i_rows: NDArray[np.float64]
+    i_rows: NDArray[np.floating]
     """Stokes I"""
-    err_rows: NDArray[np.float64]
+    err_rows: NDArray[np.floating]
     """Errors; zeros for none"""
-    freq_arr_hz: NDArray[np.float64]
+    freq_arr_hz: NDArray[np.floating]
     """Channel frequencies"""
-    ref_freq_hz: NDArray[np.float64]
+    ref_freq_hz: NDArray[np.floating]
     """Reference frequency per spectrum"""
 
 
@@ -336,15 +329,15 @@ class SpectraFitOptions(NamedTuple):
 class SpectraFit(NamedTuple):
     """Results of `fit_stokes_i_spectra`, one row per spectrum"""
 
-    model: NDArray[np.float64]
+    model: NDArray[np.floating]
     """Model spectra"""
-    alpha: NDArray[np.float64]
+    alpha: NDArray[np.floating]
     """Spectral index at the reference frequency"""
-    order: NDArray[np.float64]
+    order: NDArray[np.floating]
     """Order fitted"""
-    coeff: NDArray[np.float64]
+    coeff: NDArray[np.floating]
     """Coefficients, zero-padded to `abs(fit_order) + 1`"""
-    coeff_error: NDArray[np.float64]
+    coeff_error: NDArray[np.floating]
     """Their errors"""
     status: NDArray[np.int64]
     """`FitStatus`"""
@@ -352,26 +345,26 @@ class SpectraFit(NamedTuple):
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def _eval_model(
-    params: NDArray[np.float64], x_arr: NDArray[np.float64], settings: ModelSettings
-) -> NDArray[np.float64]:
+    params: NDArray[np.floating], x_arr: NDArray[np.floating], settings: ModelSettings
+) -> NDArray[np.floating]:
     """A `power_law` or `polynomial` model, compiled. Uncompiled (`py_func`) it
     broadcasts `x_arr` against parameters that are arrays, as the model
     functions need.
 
     Args:
-        params (NDArray[np.float64]): Model parameters.
-        x_arr (NDArray[np.float64]): freq / ref_freq.
+        params (NDArray[np.floating]): Model parameters.
+        x_arr (NDArray[np.floating]): freq / ref_freq.
         settings (ModelSettings): Model (the loss is not used).
 
     Returns:
-        NDArray[np.float64]: The model at `x_arr`.
+        NDArray[np.floating]: The model at `x_arr`.
     """
     model = np.zeros_like(x_arr)
     if settings.log_model:
         log_x = np.log10(x_arr)
         for i in range(1, len(params)):
             model = model + params[i] * log_x**i
-        power_law_model: NDArray[np.float64] = params[0] * 10.0**model
+        power_law_model: NDArray[np.floating] = params[0] * 10.0**model
         return power_law_model
     for i in range(len(params)):
         model = model + params[i] * x_arr**i
@@ -380,20 +373,15 @@ def _eval_model(
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def _robust_aic(
-    sigma_resid: NDArray[np.float64], n_params: int, f_scale: float
+    sigma_resid: NDArray[np.floating], n_params: int, f_scale: float
 ) -> float:
     """AIC of a least-squares fit, as astropy's `akaike_info_criterion_lsq`, with
-    each residual capped at `f_scale` so one bad channel cannot pick the order.
-
-    Uncapped, a bad channel inflates every order's residual by about the same
-    amount, the scores land within 2 of each other, and the fewest parameters
-    (a flat model) win. Not capped for a linear loss (`f_scale` 0), where a
-    missing error would leave `f_scale` in flux units rather than sigma.
+    residuals capped at `f_scale` so one bad channel cannot pick the order.
 
     Args:
-        sigma_resid (NDArray[np.float64]): Residuals in sigma (or flux, unweighted).
+        sigma_resid (NDArray[np.floating]): Residuals in sigma (or flux, unweighted).
         n_params (int): Parameters fitted.
-        f_scale (float): Cauchy loss scale in sigma; 0 for a linear loss.
+        f_scale (float): Cauchy loss scale in sigma; 0 for a linear loss, uncapped.
 
     Returns:
         float: AIC, corrected below 40 samples per parameter; inf where the
@@ -427,12 +415,12 @@ def aic_lsq(ssr: float, n_params: int, n_samples: int) -> float:
 
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
-def _best_aic_index(aics: NDArray[np.float64], n_param: NDArray[np.int64]) -> int:
+def _best_aic_index(aics: NDArray[np.floating], n_param: NDArray[np.int64]) -> int:
     """Occam's razor on AIC: the lowest, then the fewest parameters within 2 of
     it; the fewest parameters if none can be scored.
 
     Args:
-        aics (NDArray[np.float64]): AIC of each model.
+        aics (NDArray[np.floating]): AIC of each model.
         n_param (NDArray[np.int64]): Parameters of each model.
 
     Returns:
@@ -450,23 +438,23 @@ def _best_aic_index(aics: NDArray[np.float64], n_param: NDArray[np.int64]) -> in
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def _spectral_index(
-    models: NDArray[np.float64], freq_arr_hz: NDArray[np.float64], ref_freq_hz: float
-) -> NDArray[np.float64]:
+    models: NDArray[np.floating], freq_arr_hz: NDArray[np.floating], ref_freq_hz: float
+) -> NDArray[np.floating]:
     """Spectral index (d ln I / d ln nu) of each model (row) at the reference
     frequency, as `np.gradient` and `np.interp` on ascending frequency.
 
     Args:
-        models (NDArray[np.float64]): Model spectra, one per row.
-        freq_arr_hz (NDArray[np.float64]): Channel frequencies, in any order.
+        models (NDArray[np.floating]): Model spectra, one per row.
+        freq_arr_hz (NDArray[np.floating]): Channel frequencies, in any order.
         ref_freq_hz (float): Reference frequency.
 
     Raises:
         ValueError: With fewer than two channels.
 
     Returns:
-        NDArray[np.float64]: Spectral index of each model.
+        NDArray[np.floating]: Spectral index of each model.
     """
-    alpha: NDArray[np.float64] = _log_slope_at_ref(
+    alpha: NDArray[np.floating] = _log_slope_at_ref(
         np.log(np.abs(models)), freq_arr_hz, ref_freq_hz
     )
     return alpha
@@ -474,21 +462,23 @@ def _spectral_index(
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def _log_slope_at_ref(
-    ln_models: NDArray[np.float64], freq_arr_hz: NDArray[np.float64], ref_freq_hz: float
-) -> NDArray[np.float64]:
+    ln_models: NDArray[np.floating],
+    freq_arr_hz: NDArray[np.floating],
+    ref_freq_hz: float,
+) -> NDArray[np.floating]:
     """d y / d ln nu of each row y of `ln_models` at the reference frequency, as
     `np.gradient` and `np.interp` on ascending frequency. Linear in `ln_models`.
 
     Args:
-        ln_models (NDArray[np.float64]): One curve per row, e.g. ln I.
-        freq_arr_hz (NDArray[np.float64]): Channel frequencies, in any order.
+        ln_models (NDArray[np.floating]): One curve per row, e.g. ln I.
+        freq_arr_hz (NDArray[np.floating]): Channel frequencies, in any order.
         ref_freq_hz (float): Reference frequency.
 
     Raises:
         ValueError: With fewer than two channels.
 
     Returns:
-        NDArray[np.float64]: Slope of each row.
+        NDArray[np.floating]: Slope of each row.
     """
     if freq_arr_hz.size < 2:
         msg = "A spectral index needs at least two channels."
@@ -515,17 +505,15 @@ def _log_slope_at_ref(
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def _fittable_channels(
-    stokes_i_arr: NDArray[np.float64], stokes_i_error_arr: NDArray[np.float64]
+    stokes_i_arr: NDArray[np.floating], stokes_i_error_arr: NDArray[np.floating]
 ) -> NDArray[np.bool_]:
-    """Channels a Stokes I fit can use.
+    """Channels a Stokes I fit can use: finite, with a positive error.
 
-    An error of zero or less cannot weight a fit, so those channels go. All of
-    them at once is how callers say "no error given", and then every finite
-    channel is kept, to fit unweighted.
+    All errors zero means none were given, and every finite channel is kept.
 
     Args:
-        stokes_i_arr (NDArray[np.float64]): Stokes I.
-        stokes_i_error_arr (NDArray[np.float64]): Errors; zeros for none.
+        stokes_i_arr (NDArray[np.floating]): Stokes I.
+        stokes_i_error_arr (NDArray[np.floating]): Errors; zeros for none.
 
     Returns:
         NDArray[np.bool_]: Channels to fit.
@@ -533,22 +521,23 @@ def _fittable_channels(
     weightable = np.isfinite(stokes_i_error_arr) & (stokes_i_error_arr > 0)
     if not weightable.any():
         weightable = np.isfinite(stokes_i_error_arr)
-    return np.isfinite(stokes_i_arr) & weightable
+    fittable: NDArray[np.bool_] = np.isfinite(stokes_i_arr) & weightable
+    return fittable
 
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def _initial_guess(
-    stokes_i_arr: NDArray[np.float64], n_param: int
-) -> NDArray[np.float64]:
+    stokes_i_arr: NDArray[np.floating], n_param: int
+) -> NDArray[np.floating]:
     """Starting parameters: the mean flux (0 if negative, as `p0 >= 0`), then
     zeros.
 
     Args:
-        stokes_i_arr (NDArray[np.float64]): Stokes I.
+        stokes_i_arr (NDArray[np.floating]): Stokes I.
         n_param (int): Parameters to fit.
 
     Returns:
-        NDArray[np.float64]: Starting parameters.
+        NDArray[np.floating]: Starting parameters.
     """
     params = np.zeros(n_param)
     params[0] = max(float(np.nanmean(stokes_i_arr)), 0.0)
@@ -558,7 +547,7 @@ def _initial_guess(
 class _FitWeights(NamedTuple):
     """How a Stokes I fit weights its channels (see `_fit_weights`)"""
 
-    sigma: NDArray[np.float64]
+    sigma: NDArray[np.floating]
     """1-sigma errors to divide residuals by; ones for an unweighted fit"""
     weighted: bool
     """Whether `sigma` are the errors"""
@@ -568,14 +557,14 @@ class _FitWeights(NamedTuple):
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def _fit_weights(
-    stokes_i_error_arr: NDArray[np.float64], settings: ModelSettings
+    stokes_i_error_arr: NDArray[np.floating], settings: ModelSettings
 ) -> _FitWeights:
     """Weight by the errors if every one is finite and positive. Otherwise fit
     unweighted, with a linear loss, as residuals in flux have no sigma for
     `f_scale` to count.
 
     Args:
-        stokes_i_error_arr (NDArray[np.float64]): Errors.
+        stokes_i_error_arr (NDArray[np.floating]): Errors.
         settings (ModelSettings): Model and loss asked for.
 
     Returns:
@@ -593,33 +582,30 @@ class _SpectrumFit(NamedTuple):
 
     status: int
     """`FitStatus`"""
-    popt: NDArray[np.float64]
+    popt: NDArray[np.floating]
     """Parameters, if fitted"""
-    pcov: NDArray[np.float64]
+    pcov: NDArray[np.floating]
     """Their covariance, if fitted"""
 
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def _fit_spectrum(
-    stokes_i_arr: NDArray[np.float64],
-    stokes_i_error_arr: NDArray[np.float64],
-    x_arr: NDArray[np.float64],
+    stokes_i_arr: NDArray[np.floating],
+    stokes_i_error_arr: NDArray[np.floating],
+    x_arr: NDArray[np.floating],
     options: SpectraFitOptions,
 ) -> _SpectrumFit:
-    """`fit_stokes_i_model` on one spectrum, compiled: the channel and SNR
-    gates, then `lm_fit` at the order, or each order up to it with Occam's rule
-    on `_robust_aic`.
+    """Compiled `fit_stokes_i_model` for one spectrum.
 
-    A dynamic fit scores an order `lm_fit` left to scipy where it stopped, near
-    scipy's fit. That can pick another order than the Python fit, which scores
-    scipy's: for polynomials about 1 pixel in 150 at `fit_order=-4`, whose
-    models differ by about 5e-4. Any order stopped on the `p0 >= 0` bound, or a
-    chosen order `lm_fit` left, needs scipy.
+    A negative order is chosen by `_robust_aic`, scoring a fit `lm_fit` left
+    unconverged where it stopped. That disagrees with the Python fit about 1 pixel
+    in 150 at `fit_order=-4`, by about 5e-4 in the model. A fit on the `p0 >= 0`
+    bound, or a chosen order `lm_fit` left, is marked for scipy.
 
     Args:
-        stokes_i_arr (NDArray[np.float64]): Stokes I.
-        stokes_i_error_arr (NDArray[np.float64]): Errors; zeros for none.
-        x_arr (NDArray[np.float64]): freq / ref_freq.
+        stokes_i_arr (NDArray[np.floating]): Stokes I.
+        stokes_i_error_arr (NDArray[np.floating]): Errors; zeros for none.
+        x_arr (NDArray[np.floating]): freq / ref_freq.
         options (SpectraFitOptions): Fit options.
 
     Returns:
@@ -693,8 +679,8 @@ def _record_fit(
     spec: int,
     spectra: StokesISpectra,
     options: SpectraFitOptions,
-    popt: NDArray[np.float64],
-    pcov: NDArray[np.float64],
+    popt: NDArray[np.floating],
+    pcov: NDArray[np.floating],
 ) -> None:
     """Fill one spectrum's row of `fit` from its fitted parameters: the model
     and alpha, order, padded coefficients and their errors, or
@@ -705,8 +691,8 @@ def _record_fit(
         spec (int): The spectrum (row).
         spectra (StokesISpectra): The spectra.
         options (SpectraFitOptions): Fit options.
-        popt (NDArray[np.float64]): Fitted parameters.
-        pcov (NDArray[np.float64]): Their covariance.
+        popt (NDArray[np.floating]): Fitted parameters.
+        pcov (NDArray[np.floating]): Their covariance.
     """
     x_arr = spectra.freq_arr_hz / spectra.ref_freq_hz[spec]
     model = _eval_model(popt, x_arr, options.model)
@@ -802,10 +788,10 @@ def _spectra_fit_options(fit_options: StokesIFitOptions) -> SpectraFitOptions:
 
 
 def static_fit(
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: float,
-    stokes_i_arr: NDArray[np.float64],
-    stokes_i_error_arr: NDArray[np.float64],
+    stokes_i_arr: NDArray[np.floating],
+    stokes_i_error_arr: NDArray[np.floating],
     fit_order: int = 2,
     fit_function: Literal["log", "linear"] = "log",
     robust_loss: RobustLoss = "cauchy",
@@ -813,10 +799,8 @@ def static_fit(
 ) -> FitResult:
     """Fit one Stokes I spectrum at a fixed order.
 
-    `lm_fit` first, then `curve_fit` (scipy's `least_squares`) for any fit it
-    leaves. With `robust_loss` "cauchy" a channel more than `f_scale` sigma out
-    is downweighted instead of dragging the model; the bounds pick
-    `method="trf"`, the one method that takes a loss.
+    `lm_fit` first, then scipy's `curve_fit` for any fit it leaves. A robust loss
+    downweights channels more than `f_scale` sigma out.
 
     Raises:
         ValueError: For an unknown `fit_function` or `robust_loss`.
@@ -897,10 +881,10 @@ def static_fit(
 
 
 def dynamic_fit(
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: float,
-    stokes_i_arr: NDArray[np.float64],
-    stokes_i_error_arr: NDArray[np.float64],
+    stokes_i_arr: NDArray[np.floating],
+    stokes_i_error_arr: NDArray[np.floating],
     fit_order: int = 2,
     fit_function: Literal["log", "linear"] = "log",
     robust_loss: RobustLoss = "cauchy",
@@ -937,16 +921,11 @@ def dynamic_fit(
 
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
-def _stokes_i_snr(i_spec: NDArray[np.float64], e_spec: NDArray[np.float64]) -> float:
-    """Frequency-averaged Stokes I SNR: `median(I) * sqrt(n) / median(error)`.
+def _stokes_i_snr(i_spec: NDArray[np.floating], e_spec: NDArray[np.floating]) -> float:
+    """Band-averaged Stokes I SNR, `median(I) * sqrt(n) / median(error)`.
 
-    Averaging `n` channels beats the noise down by `sqrt(n)`, hence the factor.
-    Returns inf when there is no usable noise (all-zero or non-finite error), so
-    an SNR cut becomes a no-op instead of rejecting everything.
-
-    Medians, not the mean and rms: one oversized error channel took an rms SNR
-    from 1200 to 1.4 and skipped a good pixel, and one negative flux spike made
-    it negative. Only usable channels count, as in the fit.
+    Medians, so one bad channel cannot sink it. inf with no usable error, so an
+    SNR cut passes everything.
     """
     usable = np.isfinite(i_spec) & np.isfinite(e_spec) & (e_spec > 0)
     n = np.count_nonzero(usable)
@@ -970,14 +949,11 @@ def stokes_i_snr(i_spec: ArrayLike, e_spec: ArrayLike) -> float:
 
 def check_snr_cut_has_error(
     options: StokesIFitOptions,
-    stokes_i_error_arr: NDArray[np.float64] | None,
+    stokes_i_error_arr: NDArray[np.floating] | None,
 ) -> None:
-    """Raise if `snr_cut` is set but there is no error to measure SNR against.
+    """Raise if `snr_cut` is set with no error to measure SNR against.
 
-    `stokes_i_snr` returns inf without one, so the cut silently passes every
-    spectrum and noise gets fitted as if it were signal. This is a property of
-    the call rather than of any one spectrum, so it is checked once up front:
-    a cube fails in seconds instead of an hour in.
+    Without one every spectrum would pass the cut, so this fails up front.
     """
     if options.snr_cut is None:
         return
@@ -1003,7 +979,7 @@ def model_noise_floor(stokes_i_error_arr: ArrayLike | None, sigma: float) -> flo
 
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
-def _noise_floor(stokes_i_error_arr: NDArray[np.float64], sigma: float) -> float:
+def _noise_floor(stokes_i_error_arr: NDArray[np.floating], sigma: float) -> float:
     """Flux `sigma` times the band-averaged noise, `median(error)/sqrt(n)`.
 
     Same noise as `stokes_i_snr`, so this and `snr_cut` share units. 0.0 without
@@ -1017,16 +993,9 @@ def _noise_floor(stokes_i_error_arr: NDArray[np.float64], sigma: float) -> float
 
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
-def _model_is_usable(model: NDArray[np.float64], noise_floor: float = 0.0) -> bool:
-    """Whether a Stokes I model can safely divide Q/U: finite, and never below
-    `noise_floor` or outside what float32 can hold.
-
-    Dividing by it amplifies Q/U by `model(ref_freq) / min(model)`, unbounded
-    once a fit runs to zero in a channel. Both bare guards are float32's, the
-    dtype it divides in: the fit works in float64, but the model is cast to the
-    cube's precision before it divides anything, and a fit that runs away past
-    float32's range is inf by the time the reference flux is read off it, which
-    blanks that pixel's whole FDF spectrum.
+def _model_is_usable(model: NDArray[np.floating], noise_floor: float = 0.0) -> bool:
+    """Whether a Stokes I model can divide Q/U: finite, never below `noise_floor`,
+    and within float32's range, as Q/U may be divided at single precision.
     """
     floor = max(noise_floor, float(np.finfo(np.float32).tiny))
     return bool(
@@ -1055,9 +1024,8 @@ def coefficient_names(
     """Names for `n_coeff` Stokes I model terms, in `popt` order.
 
     The power law is `I = flux * 10**(alpha*log10(x) + beta*log10(x)**2 + ...)`
-    at `x = nu/nu_ref`, so its first three terms get the usual radio names and the
-    rest are `p3` up. A polynomial's are `c0..cN`, coefficients of `x**i` rather
-    than spectral indices.
+    at `x = nu/nu_ref`, named flux, alpha, beta, then `p3` up. A polynomial's
+    are `c0..cN`, the coefficients of `x**i`.
     """
     if fit_function == "linear":
         return tuple(f"c{i}" for i in range(n_coeff))
@@ -1065,13 +1033,8 @@ def coefficient_names(
     return tuple(named[i] if i < len(named) else f"p{i}" for i in range(n_coeff))
 
 
-def pad_coefficients(coeffs: ArrayLike, n_coeff: int) -> NDArray[np.float64]:
-    """`coeffs` widened to `n_coeff` terms, zero-filling the ones the fit dropped.
-
-    A negative `fit_order` picks each pixel's order by AIC, so pixels come back
-    with different term counts. A term the fit did not use contributes nothing to
-    either model, so zero is its value rather than a gap.
-    """
+def pad_coefficients(coeffs: ArrayLike, n_coeff: int) -> NDArray[np.floating]:
+    """`coeffs` zero-padded to `n_coeff` terms, as a term the fit dropped is zero."""
     arr = np.asarray(coeffs, dtype=np.float64)
     if arr.size > n_coeff:
         msg = f"Got {arr.size} coefficients, more than the {n_coeff} expected."
@@ -1081,12 +1044,11 @@ def pad_coefficients(coeffs: ArrayLike, n_coeff: int) -> NDArray[np.float64]:
     return out
 
 
-def coefficient_errors(pcov: ArrayLike, n_coeff: int) -> NDArray[np.float64]:
-    """1-sigma marginal error per coefficient, `sqrt(diag(pcov))`, padded to `n_coeff`.
+def coefficient_errors(pcov: ArrayLike, n_coeff: int) -> NDArray[np.floating]:
+    """Marginal 1-sigma error per term, `sqrt(diag(pcov))`, padded to `n_coeff`.
 
-    Marginal, so it ignores the off-diagonal correlations, which are strong
-    between power-law terms. To propagate the model itself use the full
-    covariance via `draw_model_samples`, not these.
+    The power-law terms are strongly correlated, so use `draw_model_samples` to
+    propagate the model.
     """
     diag = np.diag(np.asarray(pcov, dtype=np.float64))
     with np.errstate(invalid="ignore"):
@@ -1116,9 +1078,9 @@ def flat_fit_result(
 
 def draw_model_samples(
     fit: FitResult,
-    x_arr: NDArray[np.float64],
+    x_arr: NDArray[np.floating],
     n_error_samples: int,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Monte-Carlo model realisations over the fit covariance, shape
     (n_error_samples, len(x_arr)), evaluated at `x_arr = freq / ref_freq`."""
     dist = stats.multivariate_normal(
@@ -1133,7 +1095,7 @@ def draw_model_samples(
     return fit.stokes_i_model_func(x_arr, *samples.T[:, :, np.newaxis])
 
 
-def _half_spread(samples: NDArray[np.float64]) -> NDArray[np.float64]:
+def _half_spread(samples: NDArray[np.floating]) -> NDArray[np.floating]:
     """1-sigma error from samples along axis 0: half the 16th to 84th percentile
     range, which is sigma for a Gaussian"""
     # nanpercentile goes column by column; percentile is the same without NaN
@@ -1145,8 +1107,8 @@ def _half_spread(samples: NDArray[np.float64]) -> NDArray[np.float64]:
 
 
 def model_jacobian(
-    popt: ArrayLike, x_arr: NDArray[np.float64], log_model: bool
-) -> NDArray[np.float64]:
+    popt: ArrayLike, x_arr: NDArray[np.floating], log_model: bool
+) -> NDArray[np.floating]:
     """Derivative of the `power_law` or `polynomial` model in each parameter, at
     `x_arr = freq / ref_freq`. Shape (len(x_arr), len(popt))."""
     params = np.asarray(popt, dtype=np.float64)
@@ -1158,7 +1120,7 @@ def model_jacobian(
         return powers
     # flux * 10**(sum_i p_i log10(x)**i): flux scales it, each p_i adds ln(10) log10(x)**i
     shape = 10.0 ** (powers[:, 1:] @ params[1:])
-    jacobian: NDArray[np.float64] = (
+    jacobian: NDArray[np.floating] = (
         np.log(10.0) * params[0] * shape[:, np.newaxis] * powers
     )
     jacobian[:, 0] = shape
@@ -1166,8 +1128,8 @@ def model_jacobian(
 
 
 def _linear_variance(
-    jacobian: NDArray[np.float64], pcov: ArrayLike
-) -> NDArray[np.float64]:
+    jacobian: NDArray[np.floating], pcov: ArrayLike
+) -> NDArray[np.floating]:
     """diag(J C J^T), clipped at zero against rounding in a near-singular C"""
     cov = np.asarray(pcov, dtype=np.float64)
     variance = np.einsum("...j,jk,...k->...", jacobian, cov, jacobian)
@@ -1176,30 +1138,29 @@ def _linear_variance(
 
 def stokes_i_model_error(
     fit: FitResult,
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: float,
     fit_options: StokesIFitOptions,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """1-sigma error of the fitted model per channel, propagated from the fit
     covariance by `fit_options.model_error` (which must not be None)."""
     x_arr = freq_arr_hz / ref_freq_hz
     if fit_options.model_error == "linear":
         jacobian = model_jacobian(fit.popt, x_arr, fit_options.fit_function == "log")
-        return np.sqrt(_linear_variance(jacobian, fit.pcov))
+        return cast(
+            "NDArray[np.floating]", np.sqrt(_linear_variance(jacobian, fit.pcov))
+        )
     return _half_spread(draw_model_samples(fit, x_arr, fit_options.n_error_samples))
 
 
 def linear_alpha_error(
     fit: FitResult,
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: float,
     log_model: bool,
 ) -> float:
-    """1-sigma error of the spectral index at the reference frequency, propagated
-    linearly from the fit covariance.
-
-    The spectral index is linear in ln I (`_log_slope_at_ref`), so its gradient
-    in the parameters is that slope taken of d ln I / dp = J / I.
+    """1-sigma error of the spectral index at the reference frequency, from the fit
+    covariance to first order.
     """
     x_arr = freq_arr_hz / ref_freq_hz
     popt = np.asarray(fit.popt, dtype=np.float64)
@@ -1214,21 +1175,18 @@ def linear_alpha_error(
 
 
 def fit_stokes_i_model(
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: float,
-    stokes_i_arr: NDArray[np.float64],
-    stokes_i_error_arr: NDArray[np.float64],
+    stokes_i_arr: NDArray[np.floating],
+    stokes_i_error_arr: NDArray[np.floating],
     options: StokesIFitOptions,
 ) -> FitResult | None:
-    """Fit a Stokes I spectrum, or return None when it should not be fitted.
+    """Fit a Stokes I spectrum, or None if it should not be fitted.
 
-    Masks channels that cannot be fitted, then returns None if too few remain
-    (`< abs(options.fit_order) + 2`) or, when `options.snr_cut` is given, the
-    frequency-averaged SNR is below it, so the caller leaves the pixel out. A
-    fit that cannot converge does not raise: `static_fit` falls back to a flat
-    (mean) model. Right at the minimum channel count the fit is real but its AIC
-    is inf (see `_robust_aic`), so a negative `fit_order` settles on a lower order
-    there. A bad flux is left to `options.robust_loss` in `static_fit`.
+    None with fewer than `abs(fit_order) + 2` usable channels, or below
+    `options.snr_cut`. A fit that does not converge falls back to a flat model
+    rather than raising. At the minimum channel count the AIC is inf, so a
+    negative `fit_order` takes a lower order there.
     """
     fit_order = options.fit_order
     stokes_i_arr = np.ascontiguousarray(stokes_i_arr, dtype=np.float64)
@@ -1290,20 +1248,16 @@ class StokesIFitCubes(NamedTuple):
 
 def fit_stokes_cube(
     stokes_i: da.Array,
-    stokes_i_error: NDArray[np.float64] | da.Array | None,
-    freq_arr_hz: NDArray[np.float64],
+    stokes_i_error: NDArray[np.floating] | da.Array | None,
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: RefFreqHz | da.Array,
     fit_options: StokesIFitOptions,
     log_level: int,
 ) -> StokesIFitCubes:
-    """Lazy per-pixel Stokes I model cube, maps and fitted terms.
+    """Lazy per-pixel Stokes I model cube, maps and terms, from one fit per pixel.
 
-    All come from one per-pixel fit pass (`_fit_stokes_i_block`), so the terms and
-    their marginal errors cost nothing beyond the fit already being run, and the
-    optional model error cube and alpha error reuse the same fit rather than
-    refitting. Alpha, order and the terms are NaN for pixels that were not fitted.
-    `stokes_i_error` is a per-channel 1D array (n_freq,), a per-pixel error cube
-    (n_freq, ny, nx), or None.
+    `stokes_i_error` is (n_freq,), (n_freq, ny, nx) or None. Unfitted pixels
+    are NaN.
     """
     check_snr_cut_has_error(fit_options, _error_to_check(stokes_i_error))
     err_1d, err_cube = _split_stokes_i_error(stokes_i_error, stokes_i.chunks)
@@ -1348,8 +1302,8 @@ def fit_stokes_cube(
 
 def field_spectral_index(
     stokes_i: da.Array,
-    stokes_i_error: NDArray[np.float64] | da.Array | None,
-    freq_arr_hz: NDArray[np.float64],
+    stokes_i_error: NDArray[np.floating] | da.Array | None,
+    freq_arr_hz: NDArray[np.floating],
     fit_options: StokesIFitOptions,
 ) -> float:
     """Power-law index of the field's mean Stokes I spectrum.
@@ -1360,7 +1314,7 @@ def field_spectral_index(
     finite = da.isfinite(stokes_i)
     total = da.sum(da.where(finite, stokes_i, 0.0), axis=(1, 2))
     count = da.sum(finite, axis=(1, 2))
-    variance: da.Array | NDArray[np.float64] | None = None
+    variance: da.Array | NDArray[np.floating] | None = None
     if stokes_i_error is not None and np.ndim(stokes_i_error) == 3:
         variance = da.sum(
             da.where(finite, da.asarray(stokes_i_error) ** 2, 0.0), axis=(1, 2)
@@ -1398,10 +1352,10 @@ def field_spectral_index(
 
 
 def _block_stokes_i_error(
-    err_block: NDArray[np.float64] | None,
-    err_1d: NDArray[np.float64] | None,
+    err_block: NDArray[np.floating] | None,
+    err_1d: NDArray[np.floating] | None,
     shape: tuple[int, ...],
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """A block's Stokes I errors, shaped as the block, from a 3D error cube, a
     1D per-channel array (broadcast, not copied), or neither (zeros, so the fit
     is unweighted)."""
@@ -1413,10 +1367,10 @@ def _block_stokes_i_error(
 
 
 def _alpha_at_ref(
-    spec: NDArray[np.float64],
-    freq_arr_hz: NDArray[np.float64],
+    spec: NDArray[np.floating],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: float,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """`_spectral_index` of `spec`, or of each of its rows"""
     rows = np.ascontiguousarray(spec, dtype=np.float64).reshape(-1, spec.shape[-1])
     alpha = _spectral_index(
@@ -1437,20 +1391,14 @@ class PixelFit(NamedTuple):
 
 
 def _iter_pixel_fits(
-    i_block: NDArray[np.float64],
-    err_block: NDArray[np.float64],
-    freq_arr_hz: NDArray[np.float64],
+    i_block: NDArray[np.floating],
+    err_block: NDArray[np.floating],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: RefFreqHz,
     fit_options: StokesIFitOptions,
     pixels: Iterable[tuple[int, int]],
 ) -> Iterator[PixelFit]:
-    """Yield a `PixelFit` for each (y, x) in `pixels` of a chunk.
-
-    `fit` is None for a skipped pixel (`fit_stokes_i_model` returns None when
-    there are too few finite channels or the SNR is below `fit_options.snr_cut`).
-    Shared by the model/alpha pass and the opt-in error pass so the setup lives
-    once.
-    """
+    """A `PixelFit` for each (y, x) in `pixels`, its `fit` None where skipped."""
     for y, x in pixels:
         fit = fit_stokes_i_model(
             freq_arr_hz=freq_arr_hz,
@@ -1502,12 +1450,12 @@ def _block_planes(n_freq: int, n_coeff: int, with_error: bool) -> BlockPlanes:
 
 
 def _write_error_planes(
-    out: NDArray[np.float64],
+    out: NDArray[np.floating],
     y: int,
     x: int,
     planes: BlockPlanes,
     fit: FitResult,
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: float,
     fit_options: StokesIFitOptions,
 ) -> None:
@@ -1531,7 +1479,7 @@ def _write_error_planes(
     out[planes.alpha_error, y, x] = _half_spread(alpha_samples)
 
 
-RefFreqHz: TypeAlias = float | NDArray[np.float64]
+RefFreqHz: TypeAlias = float | NDArray[np.floating]
 """A reference frequency in Hz: one for the whole image, or one per pixel."""
 
 
@@ -1542,35 +1490,24 @@ def ref_freq_for_pixel(ref_freq_hz: RefFreqHz, y: int, x: int) -> float:
     """
     if np.ndim(ref_freq_hz) == 0:
         return float(cast("float", ref_freq_hz))
-    return float(cast("NDArray[np.float64]", ref_freq_hz)[y, x])
+    return float(cast("NDArray[np.floating]", ref_freq_hz)[y, x])
 
 
 def _fit_stokes_i_block(
-    *arrays: NDArray[np.float64],
-    freq_arr_hz: NDArray[np.float64],
+    *arrays: NDArray[np.floating],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: RefFreqHz,
-    err_1d: NDArray[np.float64] | None,
+    err_1d: NDArray[np.floating] | None,
     fit_options: StokesIFitOptions,
     log_level: int,
     has_ref_block: bool = False,
-) -> NDArray[np.float64]:
-    """Fit a Stokes I model per pixel over one spatial chunk, in a single pass.
+) -> NDArray[np.floating]:
+    """Fit a Stokes I model to each pixel of one chunk.
 
-    Returns a stacked block of shape (n_out, cy, cx), laid out by `_block_planes`:
-    the model cube, the fitted spectral index alpha at the reference frequency,
-    the fitted polynomial order (`len(popt) - 1`), and the fit's own terms and
-    their marginal errors. With `fit_options.model_error` a per-channel model
-    error and an alpha error follow, both propagated from the same per-pixel fit
-    covariance, so they cost no extra fit.
-
-    `arrays` is `(i_block,)` or `(i_block, err_block)`, optionally followed by a
-    per-pixel `ref_freq_hz` block when `has_ref_block`; the error cube is
-    optional (see `_block_stokes_i_error`). A pixel that was not fitted (too few
-    finite channels or SNR below `fit_options.snr_cut`) or whose model is
-    unusable (non-finite anywhere, or below `fit_options.model_floor_sigma`
-    times the pixel's band-averaged noise, see `model_is_usable`) keeps a NaN
-    model, so its Q/U are blanked rather than left uncorrected beside corrected
-    neighbours.
+    Returns the planes `_block_planes` lays out, stacked (n_out, cy, cx).
+    `arrays` is `(i_block,)` or `(i_block, err_block)`, then a `ref_freq_hz`
+    block with `has_ref_block`. A pixel not fitted, or whose model is unusable,
+    has a NaN model, so its Q/U are blanked rather than left uncorrected.
     """
     i_block = arrays[0]
     # A per-pixel reference arrives as a (cy, cx) block after the data;
@@ -1661,10 +1598,10 @@ def _fit_stokes_i_block(
 
 
 def ref_flux_from_block(
-    model_block: NDArray[np.float64],
-    freq_arr_hz: NDArray[np.float64],
+    model_block: NDArray[np.floating],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: RefFreqHz,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Interpolate a Stokes I model cube block at the reference frequency ->
     (cy, cx) reference-flux map block."""
     _, cy, cx = model_block.shape
@@ -1684,15 +1621,12 @@ def ref_flux_from_block(
 
 
 def alpha_from_model_block(
-    model_block: NDArray[np.float64],
-    freq_arr_hz: NDArray[np.float64],
+    model_block: NDArray[np.floating],
+    freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: RefFreqHz,
-) -> NDArray[np.float64]:
-    """Spectral index alpha at the reference frequency from a supplied model cube.
-
-    For a model given directly (not fitted), every pixel is modelled, so alpha is
-    finite wherever the model is finite (0 for a flat model). NaN only where the
-    model is not finite.
+) -> NDArray[np.floating]:
+    """Spectral index at the reference frequency from a supplied model; NaN where
+    the model is not finite.
     """
     _, cy, cx = model_block.shape
     alpha = np.full((cy, cx), np.nan, dtype=np.float64)
@@ -1709,8 +1643,8 @@ def alpha_from_model_block(
 
 
 def _error_to_check(
-    stokes_i_error: NDArray[np.float64] | da.Array | None,
-) -> NDArray[np.float64] | None:
+    stokes_i_error: NDArray[np.floating] | da.Array | None,
+) -> NDArray[np.floating] | None:
     """The part of a Stokes I error that `check_snr_cut_has_error` can inspect.
 
     A dask cube would have to be computed to look at its values, so only its
@@ -1724,15 +1658,10 @@ def _error_to_check(
 
 
 def _split_stokes_i_error(
-    stokes_i_error: NDArray[np.float64] | da.Array | None,
+    stokes_i_error: NDArray[np.floating] | da.Array | None,
     chunks: tuple[tuple[int, ...], ...],
-) -> tuple[NDArray[np.float64] | None, da.Array | None]:
-    """Split a Stokes I error into (per-channel 1D array, per-pixel dask cube).
-
-    A 3D error (numpy or dask) becomes a dask cube rechunked to `chunks`; a 1D
-    per-channel error becomes a numpy array; None stays None. `da.asarray` wraps
-    a numpy cube so `.rechunk` works either way.
-    """
+) -> tuple[NDArray[np.floating] | None, da.Array | None]:
+    """A Stokes I error as (per-channel array, per-pixel dask cube), either None."""
     if stokes_i_error is None:
         return None, None
     if getattr(stokes_i_error, "ndim", 1) == 3:

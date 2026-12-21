@@ -25,11 +25,11 @@ if TYPE_CHECKING:
 class Spectrum(NamedTuple):
     """A noisy power-law Stokes I spectrum and the truth behind it."""
 
-    freq_arr_hz: NDArray[np.float64]
+    freq_arr_hz: NDArray[np.floating]
     ref_freq_hz: float
-    truth: NDArray[np.float64]
-    stokes_i_arr: NDArray[np.float64]
-    error_arr: NDArray[np.float64]
+    truth: NDArray[np.floating]
+    stokes_i_arr: NDArray[np.floating]
+    error_arr: NDArray[np.floating]
     n_chan: int
     noise: float
     alpha: float
@@ -63,8 +63,8 @@ def fit_error(spectrum: Spectrum) -> Callable[..., float]:
     """Worst fractional deviation of the fitted model from the truth."""
 
     def measure(
-        stokes_i_arr: NDArray[np.float64],
-        stokes_i_error_arr: NDArray[np.float64],
+        stokes_i_arr: NDArray[np.floating],
+        stokes_i_error_arr: NDArray[np.floating],
         **option_kwargs: Any,
     ) -> float:
         options = StokesIFitOptions(snr_cut=None, **option_kwargs)

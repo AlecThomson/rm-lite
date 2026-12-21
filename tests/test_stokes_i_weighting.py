@@ -30,20 +30,20 @@ WIDE_FREQ_ARR_HZ = (np.arange(800, 1800, 8) * 1e6).astype(np.float64)
 MODES: list[StokesIWeighting | None] = [None, "global", "per_pixel"]
 
 
-def fading_model() -> NDArray[np.float64]:
+def fading_model() -> NDArray[np.floating]:
     """Stokes I that falls to 2% of its peak at the top of the band."""
     t = (FREQ_ARR_HZ - FREQ_ARR_HZ[0]) / (FREQ_ARR_HZ[-1] - FREQ_ARR_HZ[0])
     return np.asarray(1 - 0.98 * t**6, dtype=np.float64)
 
 
 def thin_source(
-    model: NDArray[np.float64],
+    model: NDArray[np.floating],
     frac_pol: float,
     sigma: float,
     rm_radm2: float = 30.0,
     seed: int = 1,
-    freq_arr_hz: NDArray[np.float64] = FREQ_ARR_HZ,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    freq_arr_hz: NDArray[np.floating] = FREQ_ARR_HZ,
+) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
     """Faraday-thin Q/U following `model`, with Gaussian noise of `sigma`."""
     rng = np.random.default_rng(seed)
     angle = (2 * rm_radm2 * freq_to_lambda2(freq_arr_hz))[:, np.newaxis, np.newaxis]
@@ -53,12 +53,12 @@ def thin_source(
 
 
 def synth_with_model(
-    model: NDArray[np.float64],
-    stokes_q: NDArray[np.float64],
-    stokes_u: NDArray[np.float64],
+    model: NDArray[np.floating],
+    stokes_q: NDArray[np.floating],
+    stokes_u: NDArray[np.floating],
     sigma: float,
     d_phi_radm2: float = 2.0,
-    freq_arr_hz: NDArray[np.float64] = FREQ_ARR_HZ,
+    freq_arr_hz: NDArray[np.floating] = FREQ_ARR_HZ,
     **kwargs: Any,
 ) -> RMSynth3DResults:
     """3D synthesis with a supplied Stokes I model and 1/sigma^2 noise weights."""
@@ -75,7 +75,7 @@ def synth_with_model(
     )
 
 
-def broadcast(spectrum: NDArray[np.float64], ny: int, nx: int) -> NDArray[np.float64]:
+def broadcast(spectrum: NDArray[np.floating], ny: int, nx: int) -> NDArray[np.floating]:
     """One spectrum in every pixel of an (n_freq, ny, nx) cube."""
     return np.broadcast_to(spectrum[:, None, None], (spectrum.size, ny, nx)).copy()
 
@@ -155,8 +155,8 @@ def test_global_weights_set_lam_sq_0() -> None:
 
 
 def two_spectral_indices(
-    freq_arr_hz: NDArray[np.float64] = FREQ_ARR_HZ,
-) -> NDArray[np.float64]:
+    freq_arr_hz: NDArray[np.floating] = FREQ_ARR_HZ,
+) -> NDArray[np.floating]:
     """Two pixels, one flat-ish and one steep, as a (n_freq, 1, 2) model cube."""
     x = freq_arr_hz / 1e9
     return np.stack([x**-0.5, x**-2.5], axis=-1)[:, np.newaxis, :]

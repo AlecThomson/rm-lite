@@ -33,11 +33,11 @@ from rm_lite.utils.synthesis import (
 
 
 class MockData(NamedTuple):
-    freqs: NDArray[np.float64]
-    lsq: NDArray[np.float64]
-    stokes_i: NDArray[np.float64]
-    stokes_q: NDArray[np.float64]
-    stokes_u: NDArray[np.float64]
+    freqs: NDArray[np.floating]
+    lsq: NDArray[np.floating]
+    stokes_i: NDArray[np.floating]
+    stokes_q: NDArray[np.floating]
+    stokes_u: NDArray[np.floating]
 
 
 class MockModel(NamedTuple):
@@ -165,6 +165,36 @@ def test_run_rmsynth_follows_the_input_precision(
 
     assert np.isclose(synth.fdf_parameters["peak_rm_fit"][0], racs_model.rm, atol=1)
     assert np.isclose(clean.fdf_parameters["peak_rm_fit"][0], racs_model.rm, atol=1)
+
+
+@pytest.mark.filterwarnings(
+    "ignore: Covariance of the parameters could not be estimated"
+)
+def test_run_rmsynth_takes_float32_data_on_a_float64_axis(
+    racs_data: MockData, racs_model: MockModel
+) -> None:
+    """FITS data is usually float32 while its frequency axis, from the header, is
+    float64. The data sets the precision. Typed, so mypy checks the call too."""
+    stokes_q: NDArray[np.float32] = racs_data.stokes_q.astype(np.float32)
+    stokes_u: NDArray[np.float32] = racs_data.stokes_u.astype(np.float32)
+    stokes_i: NDArray[np.float32] = racs_data.stokes_i.astype(np.float32)
+    error: NDArray[np.float32] = np.full(stokes_i.shape, 1e-3, dtype=np.float32)
+    freq_arr_hz: NDArray[np.float64] = racs_data.freqs.astype(np.float64)
+
+    synth = run_rmsynth(
+        freq_arr_hz=freq_arr_hz,
+        complex_pol_arr=(stokes_q + 1j * stokes_u).astype(np.complex64),
+        complex_pol_error=(error + 1j * error).astype(np.complex64),
+        stokes_i_arr=stokes_i,
+        stokes_i_error_arr=error,
+    )
+
+    floats = {
+        dtype for dtype in synth.fdf_parameters.schema.values() if dtype.is_float()
+    }
+    assert floats == {pl.Float32}
+    assert synth.fdf_arrs.fdf_dirty_complex_arr.dtype == np.complex64
+    assert np.isclose(synth.fdf_parameters["peak_rm_fit"][0], racs_model.rm, atol=1)
 
 
 def test_rmclean_keeps_the_synthesis_sigma_add(racs_data: MockData):
@@ -729,11 +759,11 @@ def test_fdf_parameters_of_a_stack_match_each_spectrum() -> None:
 
 
 class Batch(NamedTuple):
-    freq_arr_hz: NDArray[np.float64]
+    freq_arr_hz: NDArray[np.floating]
     complex_pol_arr: NDArray[np.complex128]
     complex_pol_error: NDArray[np.complex128]
-    stokes_i_arr: NDArray[np.float64]
-    stokes_i_error_arr: NDArray[np.float64]
+    stokes_i_arr: NDArray[np.floating]
+    stokes_i_error_arr: NDArray[np.floating]
 
 
 def noisy_batch(n_spec: int = 4) -> Batch:

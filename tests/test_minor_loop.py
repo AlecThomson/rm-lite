@@ -498,7 +498,7 @@ def test_minor_loop_rejects_mismatched_axes() -> None:
 
 def delay_spectra(
     n_spectra: int, n_chan: int, seed: int = 0
-) -> tuple[MinorLoopBatchArrays, NDArray[np.float64]]:
+) -> tuple[MinorLoopBatchArrays, NDArray[np.floating]]:
     """Delay spectra with their own flagging (so their own response), a mix of
     noise-only, point and bright sources, and the noise of each"""
     rng = np.random.default_rng(seed)

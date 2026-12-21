@@ -21,21 +21,21 @@ from tqdm import trange
 class FakeData(NamedTuple):
     """Fake data for testing RM-synthesis"""
 
-    freq: NDArray[np.float64]
+    freq: NDArray[np.floating]
     """Frequency array (Hz)"""
-    lsq: NDArray[np.float64]
+    lsq: NDArray[np.floating]
     """Wavelength^2 array (m^2)"""
     rm: float
     """Rotation Measure (rad/m^2)"""
-    stokes_q: NDArray[np.float64]
+    stokes_q: NDArray[np.floating]
     """Stokes Q array"""
-    stokes_u: NDArray[np.float64]
+    stokes_u: NDArray[np.floating]
     """Stokes U array"""
-    weights: NDArray[np.float64]
+    weights: NDArray[np.floating]
     """Weights array"""
     lsq_0: float
     """Weighted mean of lsq"""
-    phis: NDArray[np.float64]
+    phis: NDArray[np.floating]
     """Faraday depth array (rad/m^2)"""
 
 

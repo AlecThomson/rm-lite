@@ -24,8 +24,8 @@ from rm_lite.utils.synthesis import (
 class Band(NamedTuple):
     """A uniform-in-frequency band and the lambda^2 grid it samples."""
 
-    freq_hz: NDArray[np.float64]
-    lambda_sq: NDArray[np.float64]
+    freq_hz: NDArray[np.floating]
+    lambda_sq: NDArray[np.floating]
     cell_m2: float
     """lambda^2 gridding cell."""
 
@@ -38,18 +38,20 @@ def band() -> Band:
 
 
 @pytest.fixture
-def flat_weight(band: Band) -> NDArray[np.float64]:
+def flat_weight(band: Band) -> NDArray[np.floating]:
     """Equal weight per channel, the reference every grid weighting is read against."""
     return np.ones_like(band.freq_hz)
 
 
 @pytest.fixture
-def varying_error(band: Band) -> NDArray[np.float64]:
+def varying_error(band: Band) -> NDArray[np.floating]:
     """Per-channel RMS rising toward the low-frequency end, as real data does."""
     return np.linspace(2e-3, 0.8e-3, band.freq_hz.size)
 
 
-def rmsf_fwhm(weight_arr: NDArray[np.float64], lambda_sq: NDArray[np.float64]) -> float:
+def rmsf_fwhm(
+    weight_arr: NDArray[np.floating], lambda_sq: NDArray[np.floating]
+) -> float:
     """RMSF main-lobe FWHM (rad/m^2) by direct evaluation of the weighted DFT."""
     weight = weight_arr / np.nansum(weight_arr)
     phi = np.linspace(-500.0, 500.0, 40001)
@@ -71,7 +73,7 @@ def test_natural_equals_variance(band: Band) -> None:
 
 
 def test_natural_weight_drops_unusable_errors(
-    varying_error: NDArray[np.float64],
+    varying_error: NDArray[np.floating],
 ) -> None:
     """A zero or blank error carries no information, so it weights zero."""
     error = varying_error
@@ -89,7 +91,7 @@ def test_natural_weight_drops_unusable_errors(
 
 
 def test_natural_weight_keeps_lam_sq_0_weighted(
-    band: Band, varying_error: NDArray[np.float64]
+    band: Band, varying_error: NDArray[np.floating]
 ) -> None:
     """A zero-error channel must not cost lambda^2_0 its weighting."""
     error = varying_error
@@ -112,7 +114,7 @@ def test_natural_weight_keeps_lam_sq_0_weighted(
 
 
 def test_natural_weight_rejects_negative_error(
-    varying_error: NDArray[np.float64],
+    varying_error: NDArray[np.floating],
 ) -> None:
     """A negative noise is a caller bug, not missing data."""
     # 1/error**2 would silently turn a small negative into a huge weight.
@@ -132,7 +134,9 @@ def test_natural_weight_round_trips_error_from_weight() -> None:
     np.testing.assert_allclose(natural_weight(np.asarray(error).real), weight)
 
 
-def test_uniform_lsq_narrows_rmsf(band: Band, flat_weight: NDArray[np.float64]) -> None:
+def test_uniform_lsq_narrows_rmsf(
+    band: Band, flat_weight: NDArray[np.floating]
+) -> None:
     # Interferometric uniform (density-compensated) narrows the main lobe vs
     # equal-per-channel weighting.
     fwhm_channel = rmsf_fwhm(flat_weight, band.lambda_sq)
@@ -143,7 +147,7 @@ def test_uniform_lsq_narrows_rmsf(band: Band, flat_weight: NDArray[np.float64]) 
 
 
 def test_briggs_interpolates_natural_and_uniform_lsq(
-    band: Band, flat_weight: NDArray[np.float64]
+    band: Band, flat_weight: NDArray[np.floating]
 ) -> None:
     fwhm_natural = rmsf_fwhm(flat_weight, band.lambda_sq)
     fwhm_lsq = rmsf_fwhm(
@@ -258,7 +262,7 @@ def test_fdf_options_validation() -> None:
 
 
 def test_lambda_sq_density_is_per_pixel(
-    band: Band, flat_weight: NDArray[np.float64]
+    band: Band, flat_weight: NDArray[np.floating]
 ) -> None:
     """Each pixel gets its own lambda^2 occupancy, from its own flagging."""
     # Indexing lambda^2 broadcast to (n_freq, 1, 1) with a 3D boolean selection used
@@ -290,7 +294,7 @@ def test_lambda_sq_density_is_per_pixel(
 
 @pytest.mark.parametrize("weight_type", ["uniform_lsq", "briggs"])
 def test_grid_weighting_is_per_pixel(
-    band: Band, flat_weight: NDArray[np.float64], weight_type: WeightType
+    band: Band, flat_weight: NDArray[np.floating], weight_type: WeightType
 ) -> None:
     """uniform_lsq and briggs give each pixel the weights its own band earns."""
     ny, nx = 2, 3
@@ -299,8 +303,8 @@ def test_grid_weighting_is_per_pixel(
     weight_3d[:, 1, 2] *= 4.0  # a quieter pixel, same band shape
 
     def weights(
-        lambda_sq: NDArray[np.float64], natural: NDArray[np.float64]
-    ) -> NDArray[np.float64]:
+        lambda_sq: NDArray[np.floating], natural: NDArray[np.floating]
+    ) -> NDArray[np.floating]:
         if weight_type == "briggs":
             return briggs_weight(lambda_sq, natural, 0.0, band.cell_m2)
         return uniform_lsq_weight(lambda_sq, natural, band.cell_m2)

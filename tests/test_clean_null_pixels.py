@@ -47,8 +47,8 @@ class Cube(NamedTuple):
 
     dirty: NDArray[np.complex128]
     rmsf: NDArray[np.complex128]
-    phi: NDArray[np.float64]
-    phi2: NDArray[np.float64]
+    phi: NDArray[np.floating]
+    phi2: NDArray[np.floating]
     fwhm: float
 
 

@@ -136,13 +136,9 @@ def _stokes_i_terms(
     fit_function: Literal["log", "linear"],
     dtype: np.typing.DTypeLike,
 ) -> pl.DataFrame:
-    """The fitted Stokes I model as one row per term.
-
-    With `fit_function="log"` the terms are the usual radio ones and the model is
-    `flux * 10**(alpha*log10(nu/nu_ref) + beta*log10(nu/nu_ref)**2 + ...)`; with
-    "linear" they are `c0..cN` of `sum(c_i * (nu/nu_ref)**i)`. `ref_freq_hz` and
-    `fit_function` ride along on every row so the frame describes the whole model
-    on its own. Empty when nothing was fitted (a supplied model, or no Stokes I).
+    """The fitted Stokes I model, one row per term, each with `ref_freq_hz` and
+    `fit_function` so the table holds the whole model. See `coefficient_names`.
+    Empty when nothing was fitted.
     """
     if fit_result is None:
         return frame_with_schema(stokes_i_terms_schema, dtype, {})
@@ -180,13 +176,13 @@ def _spectrum_alpha(
 
 
 def run_rmsynth(
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     complex_pol_arr: NDArray[np.complexfloating],
     complex_pol_error: NDArray[np.complexfloating],
-    stokes_i_arr: NDArray[np.float64] | None = None,
-    stokes_i_error_arr: NDArray[np.float64] | None = None,
-    stokes_i_model_arr: NDArray[np.float64] | None = None,
-    stokes_i_model_error: NDArray[np.float64] | None = None,
+    stokes_i_arr: NDArray[np.floating] | None = None,
+    stokes_i_error_arr: NDArray[np.floating] | None = None,
+    stokes_i_model_arr: NDArray[np.floating] | None = None,
+    stokes_i_model_error: NDArray[np.floating] | None = None,
     phi_max_radm2: float | None = None,
     d_phi_radm2: float | None = None,
     n_samples: float | None = 10.0,
@@ -208,67 +204,57 @@ def run_rmsynth(
     n_error_samples: int = 1000,
     compute_sigma_add: bool = True,
 ) -> RMSynth1DResults:
-    """Run RM-synthesis on 1D data
+    """Run RM-synthesis on one spectrum.
 
     Args:
-        freq_arr_hz (NDArray[np.float64]): Frequencies in Hz
-        complex_pol_arr (NDArray[np.complexfloating]): Complex polarisation values (Q + iU)
-        complex_pol_error (NDArray[np.float64]): Complex polarisation errors (dQ + idU)
-        stokes_i_arr (NDArray[np.float64] | None, optional): Total itensity values. Defaults to None.
-        stokes_i_error_arr (NDArray[np.float64] | None, optional): Total intensity errors. Defaults to None.
-        stokes_i_model_arr (NDArray[np.float64] | None, optional): Total intensity model array. Defaults to None.
-        stokes_i_model_error (NDArray[np.float64] | None, optional): Total intensity model error. Defaults to None.
+        freq_arr_hz (NDArray[np.floating]): Frequencies in Hz.
+        complex_pol_arr (NDArray[np.complexfloating]): Q + iU. Its dtype sets
+            the precision: complex64 gives float32 tables and arrays.
+        complex_pol_error (NDArray[np.complexfloating]): Q + iU errors.
+        stokes_i_arr (NDArray[np.floating] | None, optional): Stokes I.
+            Defaults to None.
+        stokes_i_error_arr (NDArray[np.floating] | None, optional): Stokes I
+            errors. Defaults to None.
+        stokes_i_model_arr (NDArray[np.floating] | None, optional): Stokes I
+            model, used in place of a fit. Defaults to None.
+        stokes_i_model_error (NDArray[np.floating] | None, optional): Error on
+            the supplied model. Defaults to None.
         phi_max_radm2 (float | None, optional): Maximum Faraday depth. Defaults to None.
-        d_phi_radm2 (float | None, optional): Spacing in Faraday depth. Defaults to None.
-        n_samples (float | None, optional): Number of samples across the RMSF. Defaults to 10.0.
-        weight_type (WeightType, optional): Weighting: 'variance' (1/sigma^2), 'uniform' (equal per channel), 'uniform_lsq' (equal per lambda^2 interval, narrows the RMSF), 'briggs' (robust). Defaults to "variance".
-        lam_sq_0_m2 (float | LamSq0Mode, optional): Reference lambda^2 in m^2 the
-            FDF is derotated to, or how to pick one: "auto" for the weighted mean
-            of the observed lambda^2 (Brentjens & de Bruyn 2005, eq. 32), or a
-            fixed value to share a reference with another spectrum or cube. There
-            is one spectrum here, so "per_pixel" is the same as "auto". The Stokes
-            I model's reference frequency is derived from it, so the flux and
-            phase references match by construction. Defaults to "auto".
-        robust (float | None, optional): Briggs robust parameter, required for weight_type='briggs'. Defaults to None.
+        d_phi_radm2 (float | None, optional): Faraday depth spacing. Defaults to None.
+        n_samples (float | None, optional): Samples across the RMSF. Defaults to 10.0.
+        weight_type (WeightType, optional): See `rm_lite.tools_3d.rmsynth.rmsynth_3d`.
+            Defaults to "variance".
+        robust (float | None, optional): Briggs robust parameter. Defaults to None.
+        lam_sq_0_m2 (float | LamSq0Mode, optional): Reference lambda^2 in m^2, or
+            "auto" for the weighted mean of the channels. Defaults to "auto".
         do_fit_rmsf (bool, optional): Fit the RMSF main lobe. Defaults to False.
-        do_fit_rmsf_real (bool, optional): Fit only the real part of the RMSF. Defaults to False.
-        rmsf_fitting_size (float, optional): RMSF fit window in analytic FWHMs, cut at the main lobe's first minimum. Defaults to 1.25.
-        fit_function ("log" | "linear", optional): RMSF fit function. Defaults to "log".
-        fit_order (int, optional): Polynomial fit order. Defaults to 2. Negative values will iterate until the fit is good.
-        stokes_i_robust_loss (RobustLoss, optional): Downweight channels far from
-            the Stokes I model, so one bad channel cannot drag the fit. "cauchy"
-            (default), "soft_l1" or "huber"; "linear" is plain least squares.
-            Needs an error to measure against, else it reverts to "linear".
+        do_fit_rmsf_real (bool, optional): Fit only its real part. Defaults to False.
+        rmsf_fitting_size (float, optional): Fit window in analytic FWHMs.
+            Defaults to 1.25.
+        fit_function ("log" | "linear", optional): Stokes I power law or
+            polynomial. Defaults to "log".
+        fit_order (int, optional): Stokes I fit order; negative picks the best
+            order up to it. Defaults to 2.
+        stokes_i_robust_loss (RobustLoss, optional): See `rmsynth_3d`.
             Defaults to "cauchy".
-        stokes_i_f_scale (float, optional): How far out, in sigma, before a
-            channel is downweighted. Flat from 1 to 10. Defaults to 3.0.
-        stokes_i_weighting ("global", "per_pixel", None, optional): How the
-            inverse-variance weights follow the Stokes I division, see
-            `rm_lite.tools_3d.rmsynth.rmsynth_3d`. "global" weights by a power law
-            of `stokes_i_weight_alpha`, "per_pixel" by this spectrum's own model,
-            None by 1/sigma^2. Defaults to "global".
-        stokes_i_weight_alpha (float | "auto", optional): Spectral index of the
-            power law. "auto" fits this spectrum, so pin it to give a catalogue
-            of spectra one RMSF. Defaults to "auto".
-        moment_threshold_snr (float, optional): SNR cut (times the theoretical FDF noise) applied to FDF amplitudes before computing the Faraday moments. Defaults to 5.0.
+        stokes_i_f_scale (float, optional): See `rmsynth_3d`. Defaults to 3.0.
+        stokes_i_weighting ("global", "per_pixel", None, optional): See
+            `rmsynth_3d`. Defaults to "global".
+        stokes_i_weight_alpha (float | "auto", optional): See `rmsynth_3d`. Pin it
+            to give a catalogue of spectra one RMSF. Defaults to "auto".
+        ignore_stokes_i (bool, optional): Leave Q/U undivided by Stokes I. Set
+            when no Stokes I is given. Defaults to False.
+        moment_threshold_snr (float, optional): SNR cut before the moments.
+            Defaults to 5.0.
         model_error ("monte_carlo" | "linear" | None, optional): Propagate the
-            Stokes I fit covariance to a per-channel model error, added to the
-            fractional Q/U errors. "monte_carlo" draws `n_error_samples` parameter
-            sets, "linear" uses the model's Jacobian. None leaves the Q/U errors
-            as the data errors and the model error NaN. Defaults to None.
-        n_error_samples (int, optional): Draws for `model_error="monte_carlo"`.
-            Defaults to 1000.
-        compute_sigma_add (bool, optional): Measure the excess Q/U scatter
-            (`sigma_add`). False leaves the sigma_add columns NaN. Defaults to True.
+            Stokes I fit covariance into the Q/U errors. Defaults to None.
+        n_error_samples (int, optional): Draws for "monte_carlo". Defaults to 1000.
+        compute_sigma_add (bool, optional): Measure the excess Q/U scatter;
+            otherwise its columns are NaN. Defaults to True.
 
     Returns:
-        RMSynth1DResults:
-            fdf_parameters (pl.DataFrame): FDF parameters, one row
-            fdf_arrs (FDFArrays): Faraday depths and the dirty FDF
-            rmsf_arrs (RMSFArrays): Faraday depths and the RMSF
-            stokes_i_arrs (StokesIArrays): The spectra per channel
-            stokes_i_terms (pl.DataFrame): Fitted Stokes I model terms, empty when
-                a model was supplied rather than fitted
+        RMSynth1DResults: The parameters table, the FDF, RMSF and spectra, and the
+            Stokes I terms table.
     """
     stokes_data = StokesData(
         freq_arr_hz=freq_arr_hz,
@@ -552,11 +538,11 @@ def _per_spectrum(value: Any, n_spec: int) -> NDArray[Any]:
 
 def _stokes_i_terms_batch(
     spectrum: pl.Series,
-    coeff_arr: NDArray[np.float64] | None,
-    coeff_error_arr: NDArray[np.float64] | None,
-    order_arr: NDArray[np.float64] | None,
+    coeff_arr: NDArray[np.floating] | None,
+    coeff_error_arr: NDArray[np.floating] | None,
+    order_arr: NDArray[np.floating] | None,
     names: tuple[str, ...] | None,
-    ref_freq_hz: NDArray[np.float64],
+    ref_freq_hz: NDArray[np.floating],
     fit_function: Literal["log", "linear"],
     dtype: np.typing.DTypeLike,
 ) -> pl.DataFrame:
@@ -585,12 +571,12 @@ def _stokes_i_terms_batch(
 
 
 def run_rmsynth_batch(
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     complex_pol_arr: NDArray[np.complexfloating],
     complex_pol_error: NDArray[np.complexfloating],
-    stokes_i_arr: NDArray[np.float64] | None = None,
-    stokes_i_error_arr: NDArray[np.float64] | None = None,
-    stokes_i_model_arr: NDArray[np.float64] | None = None,
+    stokes_i_arr: NDArray[np.floating] | None = None,
+    stokes_i_error_arr: NDArray[np.floating] | None = None,
+    stokes_i_model_arr: NDArray[np.floating] | None = None,
     spectrum_ids: Sequence[Any] | NDArray[Any] | None = None,
     phi_max_radm2: float | None = None,
     d_phi_radm2: float | None = None,
@@ -611,39 +597,35 @@ def run_rmsynth_batch(
     n_error_samples: int = 1000,
     compute_sigma_add: bool = True,
 ) -> RMSynth1DBatchResults:
-    """Run RM-synthesis on a batch of 1D spectra at once.
+    """Run RM-synthesis on many spectra on one frequency axis, as a cube.
 
-    `run_rmsynth` for many spectra on one frequency axis, run as a cube through
-    `rm_lite.tools_3d.rmsynth.rmsynth_3d`. The tables have one row per spectrum,
-    keyed by a `spectrum` column, and the arrays a leading spectrum axis; axes
-    and an RMSF the spectra share are broadcast views.
-
-    The reference lambda^2 and the weighting spectral index default to one for
-    the whole batch, as in 3D, so the spectra share one RMSF. Pass
-    `lam_sq_0_m2="per_pixel"` for each spectrum's own reference, or pin either.
-    TODO: a Stokes I model error, `do_fit_rmsf_real`, and separate Q and U
-    noise, which `run_rmsynth` has and the 3D tools do not yet.
+    `run_rmsynth` for each spectrum, through `rm_lite.tools_3d.rmsynth.rmsynth_3d`.
+    Tables have a row per spectrum, keyed by `spectrum`; arrays a leading spectrum
+    axis. The reference lambda^2 and weighting spectral index are shared, so the
+    spectra share one RMSF, unless `lam_sq_0_m2="per_pixel"` or they are pinned.
+    TODO: a Stokes I model error, `do_fit_rmsf_real`, and separate Q and U noise.
 
     Args:
-        freq_arr_hz (NDArray[np.float64]): Frequencies in Hz, (n_chan,).
+        freq_arr_hz (NDArray[np.floating]): Frequencies in Hz, (n_chan,).
         complex_pol_arr (NDArray[np.complexfloating]): Q + iU, (n_spec, n_chan).
         complex_pol_error (NDArray[np.complexfloating]): Q + iU errors,
-            (n_spec, n_chan), or (n_chan,) shared by every spectrum.
-        stokes_i_arr (NDArray[np.float64] | None, optional): Stokes I,
+            (n_spec, n_chan) or (n_chan,).
+        stokes_i_arr (NDArray[np.floating] | None, optional): Stokes I,
             (n_spec, n_chan). Defaults to None.
-        stokes_i_error_arr (NDArray[np.float64] | None, optional): Stokes I
+        stokes_i_error_arr (NDArray[np.floating] | None, optional): Stokes I
             errors, (n_spec, n_chan) or (n_chan,). Defaults to None.
-        stokes_i_model_arr (NDArray[np.float64] | None, optional): Stokes I
-            model, (n_spec, n_chan), used as given. Defaults to None.
-        spectrum_ids (Sequence[Any] | NDArray[Any] | None, optional): One
-            identifier per spectrum for the `spectrum` column. Defaults to the
-            position in the batch.
-        moment_threshold_snr, model_error, n_error_samples, compute_sigma_add,
-            and the rest: See `run_rmsynth` and `rmsynth_3d`.
+        stokes_i_model_arr (NDArray[np.floating] | None, optional): Stokes I
+            model, (n_spec, n_chan). Defaults to None.
+        spectrum_ids (Sequence[Any] | NDArray[Any] | None, optional): Values for
+            the `spectrum` column. Defaults to the position in the batch.
+        phi_max_radm2, d_phi_radm2, n_samples, weight_type, robust, lam_sq_0_m2,
+            do_fit_rmsf, rmsf_fitting_size, fit_function, fit_order,
+            stokes_i_robust_loss, stokes_i_f_scale, stokes_i_weighting,
+            stokes_i_weight_alpha, moment_threshold_snr, model_error,
+            n_error_samples, compute_sigma_add: See `run_rmsynth`.
 
     Returns:
-        RMSynth1DBatchResults: As `run_rmsynth`, one row per spectrum and a leading
-            spectrum axis on every array.
+        RMSynth1DBatchResults: As `run_rmsynth`, per spectrum.
     """
     complex_pol_arr = np.atleast_2d(complex_pol_arr)
     n_spec, n_chan = complex_pol_arr.shape

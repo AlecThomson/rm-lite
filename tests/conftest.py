@@ -35,7 +35,7 @@ def fits_cube() -> Callable[..., Path]:
     def write(
         path: Path,
         data: NDArray[np.floating],
-        freq_arr_hz: NDArray[np.float64] | None = None,
+        freq_arr_hz: NDArray[np.floating] | None = None,
     ) -> Path:
         header = None
         if freq_arr_hz is not None:

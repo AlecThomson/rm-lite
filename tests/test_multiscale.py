@@ -47,7 +47,7 @@ def coverage_grid(
     freq_hi_hz: float,
     phi_max_radm2: float = 250.0,
     quiet: bool = True,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Auto multiscale grid for a contiguous band, from the band's own RMSF."""
     freq = np.linspace(freq_lo_hz, freq_hi_hz, 200)
     lsq = freq_to_lambda2(freq)
@@ -62,7 +62,7 @@ def coverage_grid(
 
 
 def burn_slab(
-    lsq: NDArray[np.float64],
+    lsq: NDArray[np.floating],
     frac_pol: float,
     psi0_deg: float,
     rm_radm2: float,
@@ -79,7 +79,7 @@ def burn_slab(
     )
 
 
-def run_synth(complex_pol: NDArray[np.complexfloating], freq_hz: NDArray[np.float64]):
+def run_synth(complex_pol: NDArray[np.complexfloating], freq_hz: NDArray[np.floating]):
     rms = 0.02
     err = np.ones_like(complex_pol) * (rms + 1j * rms)
     with quiet_logs(logging.ERROR):
@@ -483,8 +483,8 @@ def test_multiscale_wideband_does_not_diverge() -> None:
 def clean_single_and_hybrid(
     sim_dirty: NDArray[np.complexfloating],
     rmsf: NDArray[np.complexfloating],
-    phi: NDArray[np.float64],
-    phi_double: NDArray[np.float64],
+    phi: NDArray[np.floating],
+    phi_double: NDArray[np.floating],
     fwhm: float,
     noise: float,
     phi_max_scale: float,
@@ -616,7 +616,7 @@ def test_multiscale_options_reject_unknown_selection():
 
 
 def multiscale_block(
-    fdf_noise: bool, rmsf_scale: NDArray[np.float64] | None = None
+    fdf_noise: bool, rmsf_scale: NDArray[np.floating] | None = None
 ) -> tuple[RMSynthArrays, RMCleanOptions]:
     """A 2 x 2 block of Faraday-thick sources, RMSF shared or scaled per pixel"""
     rng = np.random.default_rng(7)
