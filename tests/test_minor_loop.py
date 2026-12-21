@@ -15,20 +15,16 @@ from rm_lite.utils import clean
 from rm_lite.utils.clean import (
     CleanProgress,
     CleanState,
+    HogbomBatchResults,
     HogbomStop,
     MinorLoopArrays,
-    MinorLoopBatchArrays,
-    MinorLoopBatchOptions,
-    MinorLoopBatchResults,
     MinorLoopOptions,
     MinorLoopResults,
     RMCleanOptions,
     RMSynthArrays,
-    _HogbomBatchResults,
     minor_cycle,
     minor_cycle_batch,
     minor_loop,
-    minor_loop_batch,
     offsource_rms,
     rmclean,
     shift_rmsf,
@@ -84,16 +80,18 @@ def python_minor_loop(
     arrays: MinorLoopArrays, options: MinorLoopOptions
 ) -> MinorLoopResults:
     """`minor_loop` as it was in NumPy (`rm_lite/utils/clean.py` at e97dbbc), to
-    check the compiled one by"""
-    resid = arrays.resid_fdf_spectrum_mask.data.copy()
+    check the compiled one by, on a stack of one spectrum"""
+    mask_threshold = float(options.mask_threshold)
+    (spectrum,) = arrays.resid_fdf_arr_mask
+    resid = spectrum.data.copy()
     model = np.zeros_like(resid)
-    mask = ~np.ma.getmaskarray(arrays.resid_fdf_spectrum_mask).copy()
+    mask = ~np.ma.getmaskarray(spectrum)
     mask_original = mask.copy()
     iter_count = options.start_iter
     last_recompute_peak, last_recompute_iter = np.inf, options.start_iter
     if options.update_mask and options.noise is not None:
-        mask = python_seed_mask(resid, mask_original, options.mask_threshold)
-    max_rmsf_index = int(np.nanargmax(np.abs(arrays.rmsf_spectrum)))
+        mask = python_seed_mask(resid, mask_original, mask_threshold)
+    max_rmsf_index = int(np.nanargmax(np.abs(arrays.rmsf_arr)))
     n_phi_pad = (len(arrays.phi_double_arr_radm2) - len(arrays.phi_arr_radm2)) // 2
     guard_divergence = bool(np.isfinite(resid).any())
     progress = CleanProgress(model.copy(), resid.copy())
@@ -104,7 +102,7 @@ def python_minor_loop(
         peak_index = int(np.argmax(masked_abs))
         if masked_abs[peak_index] < options.stopping_threshold:
             if options.noise is not None:
-                seed = python_seed_mask(resid, mask_original, options.mask_threshold)
+                seed = python_seed_mask(resid, mask_original, mask_threshold)
                 if seed.any():
                     mask |= seed
                     last_recompute_peak, last_recompute_iter = np.inf, iter_count
@@ -120,48 +118,53 @@ def python_minor_loop(
         component = options.gain * resid[peak_index]
         model[peak_index] += component
         resid -= component * shift_rmsf(
-            arrays.rmsf_spectrum, peak_index, n_phi_pad, max_rmsf_index
+            arrays.rmsf_arr, peak_index, n_phi_pad, max_rmsf_index
         )
         if not options.update_mask:
             continue
         if options.noise is None:
-            mask = (np.abs(resid) > options.mask_threshold) & mask_original
+            mask = (np.abs(resid) > mask_threshold) & mask_original
             continue
         stalled = iter_count - last_recompute_iter >= options.stall_iters
         if peak < options.cycle_factor * last_recompute_peak or stalled:
-            noise = options.noise
+            noise = float(options.noise)
             ratio = (
                 python_offsource_rms(resid, mask, options.noise_samples or 0) / noise
                 if noise > 0
                 else 1.0
             )
-            threshold = options.mask_threshold * max(1.0, ratio)
+            threshold = mask_threshold * max(1.0, ratio)
             last_recompute_peak, last_recompute_iter = peak, iter_count
             above = (np.abs(resid) > threshold) & mask_original
             mask = mask | (binary_dilation(mask) & above)
             if stalled:
-                mask |= python_seed_mask(resid, mask_original, options.mask_threshold)
-    return MinorLoopResults(resid, np.ma.array(resid, mask=~mask), model, iter_count)
+                mask |= python_seed_mask(resid, mask_original, mask_threshold)
+    return MinorLoopResults(
+        resid[np.newaxis],
+        np.ma.array(resid[np.newaxis], mask=~mask[np.newaxis]),
+        model[np.newaxis],
+        np.array([iter_count]),
+    )
 
 
 def assert_same_clean(compiled: MinorLoopResults, python: MinorLoopResults) -> None:
     """Same iterations and mask; arrays equal to rounding (NumPy's own complex
     abs and multiply round differently from machine to machine)."""
-    assert compiled.iter_count == python.iter_count
+    np.testing.assert_array_equal(compiled.iter_count_arr, python.iter_count_arr)
     np.testing.assert_array_equal(
-        np.ma.getmaskarray(compiled.resid_fdf_spectrum_mask),
-        np.ma.getmaskarray(python.resid_fdf_spectrum_mask),
+        np.ma.getmaskarray(compiled.resid_fdf_arr_mask),
+        np.ma.getmaskarray(python.resid_fdf_arr_mask),
     )
-    finite = np.isfinite(python.resid_fdf_spectrum)
+    finite = np.isfinite(python.resid_fdf_arr)
     scale = max(
-        float(np.abs(python.resid_fdf_spectrum[finite]).max(initial=0.0)),
-        float(np.abs(python.model_fdf_spectrum).max(initial=0.0)),
+        float(np.abs(python.resid_fdf_arr[finite]).max(initial=0.0)),
+        float(np.abs(python.model_fdf_arr).max(initial=0.0)),
         1e-30,
     )
-    atol = 100 * np.finfo(python.resid_fdf_spectrum.dtype).eps * scale
+    atol = 100 * np.finfo(python.resid_fdf_arr.dtype).eps * scale
     for got, expected in (
-        (compiled.resid_fdf_spectrum, python.resid_fdf_spectrum),
-        (compiled.model_fdf_spectrum, python.model_fdf_spectrum),
+        (compiled.resid_fdf_arr, python.resid_fdf_arr),
+        (compiled.model_fdf_arr, python.model_fdf_arr),
     ):
         assert got.dtype == expected.dtype
         np.testing.assert_allclose(got, expected, rtol=0, atol=atol)
@@ -170,7 +173,7 @@ def assert_same_clean(compiled: MinorLoopResults, python: MinorLoopResults) -> N
 def simulated_arrays(
     source: Source, dtype: type[np.complexfloating] = np.complex128
 ) -> MinorLoopArrays:
-    """A dirty FDF with rm-lite's own RMSF and Faraday depth axes"""
+    """A dirty FDF, as a stack of one, with rm-lite's own RMSF and Faraday depth axes"""
     components = {
         "noise": (),
         "point": (Component("delta", 0.0, 0.0, 1.0),),
@@ -191,13 +194,13 @@ def simulated_arrays(
         sigma=NOISE,
     )
     return MinorLoopArrays(
-        resid_fdf_spectrum_mask=np.ma.array(
-            sim.dirty_fdf.astype(dtype), mask=np.zeros(sim.dirty_fdf.shape, bool)
+        resid_fdf_arr_mask=np.ma.array(
+            sim.dirty_fdf.astype(dtype)[np.newaxis],
+            mask=np.zeros((1, sim.dirty_fdf.size), bool),
         ),
         phi_arr_radm2=sim.phi_arr_radm2,
         phi_double_arr_radm2=sim.phi_double_arr_radm2,
-        rmsf_spectrum=sim.rmsf_arr.astype(dtype),
-        rmsf_fwhm=float(sim.fwhm),
+        rmsf_arr=sim.rmsf_arr.astype(dtype),
     )
 
 
@@ -206,11 +209,9 @@ def options_for(
 ) -> tuple[MinorLoopArrays, MinorLoopOptions]:
     """Options for a mask mode, and the arrays with a fixed mask applied"""
     if mask_mode == "fixed":
-        dirty = arrays.resid_fdf_spectrum_mask.data
+        dirty = arrays.resid_fdf_arr_mask.data
         arrays = arrays._replace(
-            resid_fdf_spectrum_mask=np.ma.array(
-                dirty, mask=~(np.abs(dirty) > 5 * noise)
-            )
+            resid_fdf_arr_mask=np.ma.array(dirty, mask=~(np.abs(dirty) > 5 * noise))
         )
     options = MinorLoopOptions(
         max_iter=5000,
@@ -235,7 +236,7 @@ def test_compiled_loop_matches_python(
         compiled = minor_loop(arrays, options)
     assert_same_clean(compiled, python_minor_loop(arrays, options))
     if source != "noise":
-        assert compiled.iter_count > 0
+        assert (compiled.iter_count_arr > 0).all()
 
 
 @pytest.mark.parametrize("mask_mode", ["adaptive", "threshold", "fixed"])
@@ -270,7 +271,7 @@ def test_compiled_loop_matches_python_when_cut_short(
         compiled = minor_loop(arrays, options)
     assert_same_clean(compiled, python_minor_loop(arrays, options))
     if "max_iter" in overrides:
-        assert compiled.iter_count == overrides["max_iter"]
+        assert (compiled.iter_count_arr == overrides["max_iter"]).all()
 
 
 def diverging(mask_mode: MaskMode) -> tuple[MinorLoopArrays, MinorLoopOptions]:
@@ -287,11 +288,10 @@ def diverging(mask_mode: MaskMode) -> tuple[MinorLoopArrays, MinorLoopOptions]:
     spectrum += 0.05 * np.exp(-0.5 * (phi_arr_radm2 / sigma) ** 2)
     arrays, options = options_for(
         MinorLoopArrays(
-            np.ma.array(spectrum, mask=np.zeros(n_phi, bool)),
+            np.ma.array(spectrum[np.newaxis], mask=np.zeros((1, n_phi), bool)),
             phi_arr_radm2,
             phi_double_arr_radm2,
             rmsf.astype(complex),
-            20.0,
         ),
         mask_mode,
         1e-3,
@@ -307,15 +307,15 @@ def test_compiled_loop_matches_python_when_diverging(mask_mode: MaskMode) -> Non
     with quiet_logs():
         compiled = minor_loop(arrays, options)
     assert_same_clean(compiled, python_minor_loop(arrays, options))
-    assert compiled.iter_count < 200
+    assert (compiled.iter_count_arr < 200).all()
 
 
 def blank_arrays() -> MinorLoopArrays:
     """An all-NaN spectrum"""
     arrays = simulated_arrays("noise")
-    blank = np.full(arrays.resid_fdf_spectrum_mask.shape, np.nan, dtype=complex)
+    blank = np.full(arrays.resid_fdf_arr_mask.shape, np.nan, dtype=complex)
     return arrays._replace(
-        resid_fdf_spectrum_mask=np.ma.array(blank, mask=np.zeros(blank.shape, bool))
+        resid_fdf_arr_mask=np.ma.array(blank, mask=np.zeros(blank.shape, bool))
     )
 
 
@@ -373,7 +373,7 @@ def test_compiled_loop_matches_python_when_reseeding_changes_nothing() -> None:
     with quiet_logs():
         compiled = minor_loop(arrays, options)
     assert_same_clean(compiled, python_minor_loop(arrays, options))
-    assert compiled.iter_count == 3000
+    assert (compiled.iter_count_arr == 3000).all()
 
 
 @pytest.fixture
@@ -381,7 +381,7 @@ def stop_reasons(monkeypatch: pytest.MonkeyPatch) -> list[HogbomStop]:
     """Why each minor loop stopped, as `_log_stops` is told"""
     reasons: list[HogbomStop] = []
 
-    def capture(results: _HogbomBatchResults) -> None:
+    def capture(results: HogbomBatchResults) -> None:
         reasons.extend(HogbomStop(stop) for stop in results.stop)
 
     monkeypatch.setattr(clean, "_log_stops", capture)
@@ -441,13 +441,12 @@ def test_compiled_loop_matches_python_on_a_cyclic_axis(n_chan: int) -> None:
     response = np.fft.fftshift(np.fft.fft(weights, n=n_samples)) / weights.sum()
     noise = float(np.sqrt(np.sum(weights**2)) / weights.sum())
     arrays = MinorLoopArrays(
-        resid_fdf_spectrum_mask=np.ma.masked_array(
-            dirty, mask=np.zeros(n_samples, bool)
+        resid_fdf_arr_mask=np.ma.masked_array(
+            dirty[np.newaxis], mask=np.zeros((1, n_samples), bool)
         ),
         phi_arr_radm2=np.arange(n_samples, dtype=float),
         phi_double_arr_radm2=np.arange(3 * n_samples, dtype=float) - n_samples,
-        rmsf_spectrum=np.tile(response, 3),
-        rmsf_fwhm=4.0,
+        rmsf_arr=np.tile(response, 3),
     )
     for mask_mode in ("adaptive", "threshold"):
         _, options = options_for(arrays, mask_mode, noise, max_iter=100_000)
@@ -455,13 +454,13 @@ def test_compiled_loop_matches_python_on_a_cyclic_axis(n_chan: int) -> None:
         with quiet_logs():
             compiled = minor_loop(arrays, options)
         assert_same_clean(compiled, python_minor_loop(arrays, options))
-        assert compiled.iter_count > 0
+        assert (compiled.iter_count_arr > 0).all()
 
 
 def test_minor_loop_takes_non_native_and_strided_arrays() -> None:
     arrays, options = options_for(simulated_arrays("point"), "adaptive", NOISE)
     expected = python_minor_loop(arrays, options)
-    dirty = arrays.resid_fdf_spectrum_mask.data
+    dirty = arrays.resid_fdf_arr_mask.data
     swapped = MinorLoopArrays(
         np.ma.array(
             dirty.astype(dirty.dtype.newbyteorder(">")),
@@ -469,20 +468,19 @@ def test_minor_loop_takes_non_native_and_strided_arrays() -> None:
         ),
         arrays.phi_arr_radm2,
         arrays.phi_double_arr_radm2,
-        np.stack([arrays.rmsf_spectrum, arrays.rmsf_spectrum], axis=1)[:, 0],
-        arrays.rmsf_fwhm,
+        np.stack([arrays.rmsf_arr, arrays.rmsf_arr], axis=1)[:, 0],
     )
     with quiet_logs():
         compiled = minor_loop(swapped, options)
     assert_same_clean(compiled, expected)
-    np.testing.assert_array_equal(swapped.resid_fdf_spectrum_mask.data, dirty)
+    np.testing.assert_array_equal(swapped.resid_fdf_arr_mask.data, dirty)
 
 
 def test_minor_loop_rejects_an_all_nan_rmsf() -> None:
     arrays, options = options_for(simulated_arrays("point"), "adaptive", NOISE)
     with pytest.raises(ValueError, match="all NaN"):
         minor_loop(
-            arrays._replace(rmsf_spectrum=np.full_like(arrays.rmsf_spectrum, np.nan)),
+            arrays._replace(rmsf_arr=np.full_like(arrays.rmsf_arr, np.nan)),
             options,
         )
 
@@ -498,7 +496,7 @@ def test_minor_loop_rejects_mismatched_axes() -> None:
 
 def delay_spectra(
     n_spectra: int, n_chan: int, seed: int = 0
-) -> tuple[MinorLoopBatchArrays, NDArray[np.floating]]:
+) -> tuple[MinorLoopArrays, NDArray[np.floating]]:
     """Delay spectra with their own flagging (so their own response), a mix of
     noise-only, point and bright sources, and the noise of each"""
     rng = np.random.default_rng(seed)
@@ -517,7 +515,7 @@ def delay_spectra(
             np.fft.fftshift(np.fft.fft(weights, n=n_samples)) / weights.sum()
         )
         noise.append(np.sqrt(np.sum(weights**2)) / weights.sum())
-    arrays = MinorLoopBatchArrays(
+    arrays = MinorLoopArrays(
         resid_fdf_arr_mask=np.ma.array(
             dirty, mask=np.zeros((n_spectra, n_samples), bool)
         ),
@@ -529,9 +527,9 @@ def delay_spectra(
 
 
 def looped(
-    arrays: MinorLoopBatchArrays, options: MinorLoopBatchOptions
+    arrays: MinorLoopArrays, options: MinorLoopOptions
 ) -> list[MinorLoopResults]:
-    """`minor_loop` on each spectrum of a batch"""
+    """`minor_loop` on each spectrum of a batch, as a stack of one"""
     n_spectra = arrays.resid_fdf_arr_mask.shape[0]
     rmsf_arr = np.atleast_2d(arrays.rmsf_arr)
     mask_threshold, stopping_threshold, start_iter, noise = (
@@ -547,11 +545,10 @@ def looped(
         return [
             minor_loop(
                 MinorLoopArrays(
-                    arrays.resid_fdf_arr_mask[spec],
+                    arrays.resid_fdf_arr_mask[spec : spec + 1],
                     arrays.phi_arr_radm2,
                     arrays.phi_double_arr_radm2,
                     rmsf_arr[spec if len(rmsf_arr) > 1 else 0],
-                    1.0,
                 ),
                 MinorLoopOptions(
                     max_iter=options.max_iter,
@@ -572,20 +569,17 @@ def looped(
 
 
 def assert_batch_matches(
-    batch: MinorLoopBatchResults, singles: list[MinorLoopResults]
+    batch: MinorLoopResults, singles: list[MinorLoopResults]
 ) -> None:
     """The batch is bit for bit `minor_loop` on each spectrum"""
     for spec, single in enumerate(singles):
-        assert batch.iter_count_arr[spec] == single.iter_count
+        row = slice(spec, spec + 1)
+        np.testing.assert_array_equal(batch.iter_count_arr[row], single.iter_count_arr)
+        np.testing.assert_array_equal(batch.resid_fdf_arr[row], single.resid_fdf_arr)
+        np.testing.assert_array_equal(batch.model_fdf_arr[row], single.model_fdf_arr)
         np.testing.assert_array_equal(
-            batch.resid_fdf_arr[spec], single.resid_fdf_spectrum
-        )
-        np.testing.assert_array_equal(
-            batch.model_fdf_arr[spec], single.model_fdf_spectrum
-        )
-        np.testing.assert_array_equal(
-            np.ma.getmaskarray(batch.resid_fdf_arr_mask)[spec],
-            np.ma.getmaskarray(single.resid_fdf_spectrum_mask),
+            np.ma.getmaskarray(batch.resid_fdf_arr_mask)[row],
+            np.ma.getmaskarray(single.resid_fdf_arr_mask),
         )
 
 
@@ -607,7 +601,7 @@ def test_batch_matches_looped_minor_loop(
                 dirty, mask=~(np.abs(dirty) > 5 * noise[:, None])
             )
         )
-    options = MinorLoopBatchOptions(
+    options = MinorLoopOptions(
         max_iter=20_000,
         gain=0.1,
         mask_threshold=5 * noise,
@@ -617,7 +611,7 @@ def test_batch_matches_looped_minor_loop(
         parallel=parallel,
     )
     with quiet_logs():
-        batch = minor_loop_batch(arrays, options)
+        batch = minor_loop(arrays, options)
     assert_batch_matches(batch, looped(arrays, options))
     # delay_spectra cycles through amplitudes 0, 30, 300 and 3000
     assert (batch.iter_count_arr[np.arange(12) % 4 != 0] > 0).all()
@@ -627,7 +621,7 @@ def test_batch_passes_the_cycle_factor_on() -> None:
     """A lower cycle factor, fewer noise samples and Clark minor cycles reach
     each spectrum of the batch as they would alone"""
     arrays, noise = delay_spectra(8, 64)
-    options = MinorLoopBatchOptions(
+    options = MinorLoopOptions(
         max_iter=20_000,
         gain=0.1,
         mask_threshold=5 * noise,
@@ -638,8 +632,8 @@ def test_batch_passes_the_cycle_factor_on() -> None:
         clark=True,
     )
     with quiet_logs():
-        batch = minor_loop_batch(arrays, options)
-        default = minor_loop_batch(
+        batch = minor_loop(arrays, options)
+        default = minor_loop(
             arrays,
             replace(options, cycle_factor=0.8, noise_samples=None, clark=False),
         )
@@ -655,7 +649,7 @@ def test_batch_takes_scalars_and_mixed_per_spectrum_options() -> None:
         resid_fdf_arr_mask=np.ma.array(arrays.resid_fdf_arr_mask, dtype=np.complex64),
         rmsf_arr=arrays.rmsf_arr.astype(np.complex64),
     )
-    options = MinorLoopBatchOptions(
+    options = MinorLoopOptions(
         max_iter=300,
         gain=0.2,
         mask_threshold=float(5 * noise.mean()),
@@ -668,40 +662,40 @@ def test_batch_takes_scalars_and_mixed_per_spectrum_options() -> None:
         parallel=True,
     )
     with quiet_logs():
-        batch = minor_loop_batch(arrays, options)
+        batch = minor_loop(arrays, options)
     assert batch.resid_fdf_arr.dtype == np.complex64
     assert_batch_matches(batch, looped(arrays, options))
 
 
 def test_batch_rejects_misshapen_inputs() -> None:
     arrays, noise = delay_spectra(3, 16)
-    options = MinorLoopBatchOptions(
+    options = MinorLoopOptions(
         max_iter=10, gain=0.1, mask_threshold=1.0, stopping_threshold=1.0
     )
     with pytest.raises(ValueError, match="2D"):
-        minor_loop_batch(
+        minor_loop(
             arrays._replace(resid_fdf_arr_mask=arrays.resid_fdf_arr_mask[0]), options
         )
     with pytest.raises(ValueError, match="one for each"):
-        minor_loop_batch(arrays._replace(rmsf_arr=arrays.rmsf_arr[:2]), options)
+        minor_loop(arrays._replace(rmsf_arr=arrays.rmsf_arr[:2]), options)
     with pytest.raises(ValueError, match="clipped to the FDF axis"):
-        minor_loop_batch(
+        minor_loop(
             arrays._replace(phi_double_arr_radm2=arrays.phi_double_arr_radm2[1:]),
             options,
         )
     with pytest.raises(ValueError, match="`mask_threshold` must be one value"):
-        minor_loop_batch(arrays, replace(options, mask_threshold=noise[:2]))
+        minor_loop(arrays, replace(options, mask_threshold=noise[:2]))
     with pytest.raises(ValueError, match="all NaN"):
-        minor_loop_batch(
+        minor_loop(
             arrays._replace(rmsf_arr=np.full_like(arrays.rmsf_arr, np.nan)), options
         )
 
 
 def test_batch_of_no_spectra() -> None:
     arrays, _ = delay_spectra(1, 16)
-    results = minor_loop_batch(
+    results = minor_loop(
         arrays._replace(resid_fdf_arr_mask=arrays.resid_fdf_arr_mask[:0]),
-        MinorLoopBatchOptions(
+        MinorLoopOptions(
             max_iter=10, gain=0.1, mask_threshold=1.0, stopping_threshold=1.0
         ),
     )
@@ -854,16 +848,16 @@ def test_rmclean_matches_main(mode: Literal["adaptive", "fixed"]) -> None:
 
 def assert_same_components(clark: MinorLoopResults, hogbom: MinorLoopResults) -> None:
     """The same components to rounding, as only the order of subtraction differs"""
-    assert clark.iter_count == hogbom.iter_count
+    np.testing.assert_array_equal(clark.iter_count_arr, hogbom.iter_count_arr)
     np.testing.assert_allclose(
-        clark.model_fdf_spectrum, hogbom.model_fdf_spectrum, rtol=0, atol=1e-12
+        clark.model_fdf_arr, hogbom.model_fdf_arr, rtol=0, atol=1e-12
     )
     np.testing.assert_allclose(
-        clark.resid_fdf_spectrum, hogbom.resid_fdf_spectrum, rtol=0, atol=1e-12
+        clark.resid_fdf_arr, hogbom.resid_fdf_arr, rtol=0, atol=1e-12
     )
     np.testing.assert_array_equal(
-        np.ma.getmaskarray(clark.resid_fdf_spectrum_mask),
-        np.ma.getmaskarray(hogbom.resid_fdf_spectrum_mask),
+        np.ma.getmaskarray(clark.resid_fdf_arr_mask),
+        np.ma.getmaskarray(hogbom.resid_fdf_arr_mask),
     )
 
 
@@ -908,14 +902,11 @@ def test_clark_minor_cycles_stop_a_diverging_clean() -> None:
     with quiet_logs():
         clark = minor_loop(arrays, replace(options, clark=True))
         hogbom = minor_loop(arrays, options)
-    assert clark.iter_count < options.max_iter
-    assert np.isfinite(clark.model_fdf_spectrum).all()
-    peak = np.abs(arrays.resid_fdf_spectrum_mask.data).max()
-    assert np.abs(clark.resid_fdf_spectrum).max() <= peak
-    assert (
-        np.abs(clark.resid_fdf_spectrum).max()
-        <= 2 * np.abs(hogbom.resid_fdf_spectrum).max()
-    )
+    assert (clark.iter_count_arr < options.max_iter).all()
+    assert np.isfinite(clark.model_fdf_arr).all()
+    peak = np.abs(arrays.resid_fdf_arr_mask.data).max()
+    assert np.abs(clark.resid_fdf_arr).max() <= peak
+    assert np.abs(clark.resid_fdf_arr).max() <= 2 * np.abs(hogbom.resid_fdf_arr).max()
 
 
 @pytest.mark.parametrize("max_samples", [8, 50, 1000])
@@ -942,8 +933,8 @@ def test_noise_samples_and_clark_change_little_on_fdfs() -> None:
         full = minor_loop(arrays, replace(options, noise_samples=None))
         fast = minor_loop(arrays, replace(options, noise_samples=64, clark=True))
     np.testing.assert_allclose(
-        np.abs(fast.model_fdf_spectrum).sum(),
-        np.abs(full.model_fdf_spectrum).sum(),
+        np.abs(fast.model_fdf_arr).sum(),
+        np.abs(full.model_fdf_arr).sum(),
         rtol=0.01,
     )
 
@@ -951,17 +942,15 @@ def test_noise_samples_and_clark_change_little_on_fdfs() -> None:
 def test_rmclean_options_reach_the_minor_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     """cycle_factor, noise_samples and clark pass from RMCleanOptions to every
     minor loop"""
-    seen: list[MinorLoopBatchOptions] = []
-    real = clean.minor_loop_batch
+    seen: list[MinorLoopOptions] = []
+    real = clean.minor_loop
 
-    def spy(
-        arrays: MinorLoopBatchArrays, options: MinorLoopBatchOptions
-    ) -> MinorLoopBatchResults:
+    def spy(arrays: MinorLoopArrays, options: MinorLoopOptions) -> MinorLoopResults:
         seen.append(options)
-        result: MinorLoopBatchResults = real(arrays, options)
+        result: MinorLoopResults = real(arrays, options)
         return result
 
-    monkeypatch.setattr(clean, "minor_loop_batch", spy)
+    monkeypatch.setattr(clean, "minor_loop", spy)
     sim = simulate_fdf(
         FDFSpec((Component("delta", 0.0, 0.0, 1.0),)),
         np.linspace(800e6, 1088e6, 288),

@@ -51,6 +51,8 @@ every code change.
   with methods and inheritance. Functions take an Options object, return a
   Results object. Reach for a class-with-methods only when state genuinely needs
   to persist across calls.
+- No private container classes: a NamedTuple or dataclass is public (no leading
+  underscore) or it doesn't exist. Don't list the same field in two containers.
 
 ## Example notebooks demonstrate, they don't test
 

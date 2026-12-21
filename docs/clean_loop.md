@@ -26,10 +26,10 @@ down.
 
 They are keyword arguments of `rm_lite.tools_1d.rmclean.run_rmclean_from_synth`
 and of `run_rmclean` and `run_rmclean_from_synth` in `rm_lite.tools_3d.rmclean`,
-and fields of `RMCleanOptions`, `MinorLoopOptions` and `MinorLoopBatchOptions`.
-`clark` only applies with the adaptive mask, to spectra with no NaN. To run a
-plain Hogbom loop that regrows the mask often and measures the noise on every
-channel, set `cycle_factor=0.8, noise_samples=None, clark=False`:
+and fields of `RMCleanOptions` and `MinorLoopOptions`. `clark` only applies with
+the adaptive mask, to spectra with no NaN. To run a plain Hogbom loop that
+regrows the mask often and measures the noise on every channel, set
+`cycle_factor=0.8, noise_samples=None, clark=False`:
 
 ```python
 from rm_lite.tools_3d.rmclean import run_rmclean_from_synth
@@ -40,9 +40,9 @@ clean = run_rmclean_from_synth(synth, cycle_factor=0.8, noise_samples=None, clar
 Or on the minor loop directly:
 
 ```python
-from rm_lite.utils.clean import MinorLoopBatchOptions
+from rm_lite.utils.clean import MinorLoopOptions
 
-options = MinorLoopBatchOptions(
+options = MinorLoopOptions(
     max_iter=100_000,
     gain=0.1,
     mask_threshold=5 * fdf_noise,

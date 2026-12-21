@@ -260,31 +260,15 @@ class HogbomStop(IntEnum):
     """`start_iter` was already past `max_iter`"""
 
 
-class HogbomSpectrum(NamedTuple):
-    """One spectrum and its settings, as the compiled Hogbom loop takes them"""
+class HogbomSettings(NamedTuple):
+    """Settings for the compiled Hogbom loop, shared by every spectrum"""
 
-    resid: NDArray[np.complexfloating]
-    """Residual, cleaned in place"""
-    resid_start: NDArray[np.complexfloating]
-    """Residual to start from"""
-    mask_original: NDArray[np.bool_]
-    """Channels that may be cleaned"""
-    rmsf: NDArray[np.complexfloating]
-    """Double-length RMSF"""
-    max_rmsf_index: int
-    """Index of the RMSF peak"""
     gain: float
-    """Loop gain, in the residual's real dtype"""
-    stopping_threshold: float
-    """Peak amplitude at which the loop stops"""
-    mask_threshold: float
-    """Amplitude below which a channel is not cleaned"""
+    """Loop gain, in the residuals' real dtype"""
     update_mask: bool
     """Update the mask as the loop goes"""
     adaptive: bool
     """Grow the mask from a seed against the off-source noise"""
-    noise: float
-    """FDF noise for the adaptive mask"""
     stall_iters: int
     """Iterations without progress before the adaptive mask seeds the global peak"""
     cycle_factor: float
@@ -293,8 +277,6 @@ class HogbomSpectrum(NamedTuple):
     """Most off-source channels for the adaptive mask's noise estimate; 0 for all"""
     clark: bool
     """Clark minor cycles"""
-    start_iter: int
-    """Starting iteration"""
     max_iter: int
     """Maximum number of iterations"""
     divergence_fraction: float
@@ -302,8 +284,7 @@ class HogbomSpectrum(NamedTuple):
 
 
 class HogbomBatch(NamedTuple):
-    """`HogbomSpectrum` for a stack of spectra: arrays one per row, and the
-    settings that differ per spectrum one value per row"""
+    """Spectra for the compiled Hogbom loop, one per row"""
 
     resid: NDArray[np.complexfloating]
     """Residuals, copies of `resid_start`, cleaned in place"""
@@ -323,24 +304,6 @@ class HogbomBatch(NamedTuple):
     """FDF noise for the adaptive mask"""
     start_iter: NDArray[np.int64]
     """Starting iteration"""
-    gain: float
-    """Loop gain, in the residuals' real dtype"""
-    update_mask: bool
-    """Update the mask as the loop goes"""
-    adaptive: bool
-    """Grow the mask from a seed against the off-source noise"""
-    stall_iters: int
-    """Iterations without progress before the adaptive mask seeds the global peak"""
-    cycle_factor: float
-    """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
-    noise_samples: int
-    """Most off-source channels for the adaptive mask's noise estimate; 0 for all"""
-    clark: bool
-    """Clark minor cycles"""
-    max_iter: int
-    """Maximum number of iterations"""
-    divergence_fraction: float
-    """Rise of the residual peak over its lowest that counts as diverging"""
 
 
 class HogbomLoopResults(NamedTuple):
@@ -524,7 +487,7 @@ def seed_index(
 
 @numba.njit(cache=True, nogil=True)  # type: ignore[misc]
 def _grow_adaptive_mask(
-    spectrum: HogbomSpectrum, mask: NDArray[np.bool_]
+    batch: HogbomBatch, settings: HogbomSettings, spec: int, mask: NDArray[np.bool_]
 ) -> None:
     """Grow the adaptive mask in place, into touching channels above the threshold.
 
@@ -532,15 +495,17 @@ def _grow_adaptive_mask(
     only by touch keeps the mask off sidelobes beyond the RMSF nulls.
 
     Args:
-        spectrum (HogbomSpectrum): The spectrum being cleaned, and its settings.
+        batch (HogbomBatch): The spectra being cleaned.
+        settings (HogbomSettings): Loop settings.
+        spec (int): Row of `batch` to grow the mask of.
         mask (NDArray[np.bool_]): Clean region, grown in place.
     """
-    resid, mask_original = spectrum.resid, spectrum.mask_original
-    noise = spectrum.noise
+    resid, mask_original = batch.resid[spec], batch.mask_original[spec]
+    noise = batch.noise[spec]
     ratio = (
-        offsource_rms(resid, mask, spectrum.noise_samples) / noise if noise > 0 else 1.0
+        offsource_rms(resid, mask, settings.noise_samples) / noise if noise > 0 else 1.0
     )
-    threshold = spectrum.mask_threshold * max(1.0, ratio)
+    threshold = batch.mask_threshold[spec] * max(1.0, ratio)
     grown = mask.copy()
     for chan in range(resid.size):
         touches = (
@@ -555,26 +520,33 @@ def _grow_adaptive_mask(
 
 @numba.njit(cache=True, nogil=True)  # type: ignore[misc]
 def hogbom_minor_loop(
-    spectrum: HogbomSpectrum,
+    batch: HogbomBatch,
+    settings: HogbomSettings,
+    spec: int,
     mask: NDArray[np.bool_],
     stop_iter: int,
 ) -> HogbomLoopResults:
     """Hogbom iterations from a starting mask, in place, until the loop stops.
 
     Args:
-        spectrum (HogbomSpectrum): The spectrum, cleaned in place, and its settings.
+        batch (HogbomBatch): The spectra, cleaned in place.
+        settings (HogbomSettings): Loop settings.
+        spec (int): Row of `batch` to clean.
         mask (NDArray[np.bool_]): Starting clean region, updated in place.
-        stop_iter (int): Iteration to stop at: `spectrum.max_iter`, or earlier
+        stop_iter (int): Iteration to stop at: `settings.max_iter`, or earlier
             for the rerun after divergence.
 
     Returns:
         HogbomLoopResults: Model, iterations, why it stopped, and the lowest peak of
             the whole residual and its iteration.
     """
-    resid, mask_original, rmsf = spectrum.resid, spectrum.mask_original, spectrum.rmsf
-    adaptive_mask_update = spectrum.update_mask and spectrum.adaptive
-    threshold_mask_update = spectrum.update_mask and not spectrum.adaptive
-    mask_threshold = spectrum.mask_threshold
+    resid, mask_original = batch.resid[spec], batch.mask_original[spec]
+    rmsf_row = spec if batch.rmsf.shape[0] > 1 else 0
+    rmsf, max_rmsf_index = batch.rmsf[rmsf_row], batch.max_rmsf_index[rmsf_row]
+    stopping_threshold = batch.stopping_threshold[spec]
+    mask_threshold = batch.mask_threshold[spec]
+    adaptive_mask_update = settings.update_mask and settings.adaptive
+    threshold_mask_update = settings.update_mask and not settings.adaptive
     # A NaN threshold stays NaN, so no channel clears it, as in NumPy
     threshold_sq = -1.0 if mask_threshold < 0 else mask_threshold * mask_threshold
     # Only a blank spectrum skips the divergence checks, and its NaN peaks never
@@ -582,7 +554,7 @@ def hogbom_minor_loop(
     # about 10% faster with it
     guard_divergence = np.isfinite(resid).any()
     model = np.zeros_like(resid)
-    iter_count = spectrum.start_iter
+    iter_count = batch.start_iter[spec]
     stop = HogbomStop.NOT_STARTED
     best_peak, best_iter = np.inf, -1
     last_recompute_peak, last_recompute_iter = np.inf, iter_count
@@ -597,13 +569,13 @@ def hogbom_minor_loop(
             stop = HogbomStop.MAX_ITER
             break
         peak = np.sqrt(peaks.mask_sq)
-        if peak < spectrum.stopping_threshold:
+        if peak < stopping_threshold:
             # Adaptive only: the region is exhausted, so the main source and its
             # sidelobes are gone, and anything still above the mask floor is
             # real emission. Start a new region there instead of stopping.
             seed = (
                 seed_index(resid, mask_original, mask_threshold)
-                if spectrum.adaptive
+                if settings.adaptive
                 else -1
             )
             if seed < 0:
@@ -625,7 +597,7 @@ def hogbom_minor_loop(
         global_peak = np.sqrt(peaks.global_sq) if peaks.global_sq >= 0 else np.nan
         if (
             guard_divergence
-            and global_peak - best_peak > spectrum.divergence_fraction * best_peak
+            and global_peak - best_peak > settings.divergence_fraction * best_peak
         ):
             stop = HogbomStop.DIVERGED
             break
@@ -634,7 +606,7 @@ def hogbom_minor_loop(
 
         # Add the component, and subtract its RMSF: at channel `chan` that is
         # rmsf[chan + max_rmsf_index - peak channel], wrapping round
-        component = spectrum.gain * resid[peaks.mask_index]
+        component = settings.gain * resid[peaks.mask_index]
         model[peaks.mask_index] += component
         peaks = find_peaks(
             resid,
@@ -642,18 +614,18 @@ def hogbom_minor_loop(
             mask_original,
             rmsf,
             component,
-            (spectrum.max_rmsf_index - peaks.mask_index) % rmsf.size,
+            (max_rmsf_index - peaks.mask_index) % rmsf.size,
             threshold_sq,
             True,
             threshold_mask_update,
         )
         # Each time the peak falls to cycle_factor of its last value, or stalls, regrow
         # the adaptive mask
-        stalled = iter_count - last_recompute_iter >= spectrum.stall_iters
+        stalled = iter_count - last_recompute_iter >= settings.stall_iters
         if adaptive_mask_update and (
-            peak < spectrum.cycle_factor * last_recompute_peak or stalled
+            peak < settings.cycle_factor * last_recompute_peak or stalled
         ):
-            _grow_adaptive_mask(spectrum, mask)
+            _grow_adaptive_mask(batch, settings, spec, mask)
             # A stalled peak is held up by the sidelobes of a brighter source
             # the growth cannot reach across a null, so seed that one too. A
             # noise-like residual clears no floor and seeds nothing, so a
@@ -672,7 +644,9 @@ def hogbom_minor_loop(
 
 @numba.njit(cache=True, nogil=True)  # type: ignore[misc]
 def clark_minor_loop(
-    spectrum: HogbomSpectrum,
+    batch: HogbomBatch,
+    settings: HogbomSettings,
+    spec: int,
     mask: NDArray[np.bool_],
     stop_iter: int,
 ) -> HogbomLoopResults:
@@ -682,24 +656,28 @@ def clark_minor_loop(
     at each regrowth, when divergence is also checked.
 
     Args:
-        spectrum (HogbomSpectrum): As `hogbom_minor_loop`, finite and with the
-            adaptive mask.
+        batch (HogbomBatch): As `hogbom_minor_loop`; row `spec` is finite.
+        settings (HogbomSettings): As `hogbom_minor_loop`, with the adaptive mask.
+        spec (int): Row of `batch` to clean.
         mask (NDArray[np.bool_]): Starting clean region, updated in place.
         stop_iter (int): Iteration to stop at.
 
     Returns:
         HogbomLoopResults: As `hogbom_minor_loop`.
     """
-    resid, mask_original, rmsf = spectrum.resid, spectrum.mask_original, spectrum.rmsf
+    resid, mask_original = batch.resid[spec], batch.mask_original[spec]
+    rmsf_row = spec if batch.rmsf.shape[0] > 1 else 0
+    rmsf, max_rmsf_index = batch.rmsf[rmsf_row], batch.max_rmsf_index[rmsf_row]
+    stopping_threshold = batch.stopping_threshold[spec]
+    mask_threshold = batch.mask_threshold[spec]
     n_chan, n_rmsf = resid.size, rmsf.size
-    mask_threshold = spectrum.mask_threshold
     threshold_sq = -1.0 if mask_threshold < 0 else mask_threshold * mask_threshold
     model = np.zeros_like(resid)
     pending = np.zeros_like(resid)
     touched = np.empty(n_chan, dtype=np.int64)
     window = np.empty(n_chan, dtype=np.int64)
     in_window = np.zeros(n_chan, dtype=np.bool_)
-    iter_count = spectrum.start_iter
+    iter_count = batch.start_iter[spec]
     stop = HogbomStop.NOT_STARTED
     best_peak, best_iter = np.inf, -1
     last_recompute_peak, last_recompute_iter = np.inf, iter_count
@@ -714,12 +692,12 @@ def clark_minor_loop(
             stop = HogbomStop.MAX_ITER
             break
         global_peak = np.sqrt(peaks.global_sq)
-        if global_peak - best_peak > spectrum.divergence_fraction * best_peak:
+        if global_peak - best_peak > settings.divergence_fraction * best_peak:
             stop = HogbomStop.DIVERGED
             break
         if global_peak < best_peak:
             best_peak, best_iter = global_peak, iter_count
-        if np.sqrt(peaks.mask_sq) < spectrum.stopping_threshold:
+        if np.sqrt(peaks.mask_sq) < stopping_threshold:
             seed = seed_index(resid, mask_original, mask_threshold)
             if seed < 0:
                 stop = HogbomStop.THRESHOLD
@@ -755,24 +733,24 @@ def clark_minor_loop(
                     if amp_sq > peak_sq:
                         peak_sq, peak_index = amp_sq, chan
             peak = np.sqrt(peak_sq)
-            if peak_index < 0 or peak < spectrum.stopping_threshold:
+            if peak_index < 0 or peak < stopping_threshold:
                 break
             # Diverging: let the major cycle check the whole spectrum
-            if peak - best_peak > spectrum.divergence_fraction * best_peak:
+            if peak - best_peak > settings.divergence_fraction * best_peak:
                 break
-            component = spectrum.gain * resid[peak_index]
+            component = settings.gain * resid[peak_index]
             model[peak_index] += component
             if pending[peak_index] == 0:
                 touched[n_touched] = peak_index
                 n_touched += 1
             pending[peak_index] += component
-            start = (spectrum.max_rmsf_index - peak_index) % n_rmsf
+            start = (max_rmsf_index - peak_index) % n_rmsf
             for k in range(n_window):
                 chan = window[k]
                 resid[chan] -= component * rmsf[(chan + start) % n_rmsf]
-            stalled = iter_count - last_recompute_iter >= spectrum.stall_iters
+            stalled = iter_count - last_recompute_iter >= settings.stall_iters
             iter_count += 1
-            if peak < spectrum.cycle_factor * last_recompute_peak or stalled:
+            if peak < settings.cycle_factor * last_recompute_peak or stalled:
                 last_recompute_peak, last_recompute_iter = peak, iter_count - 1
                 regrow = True
                 break
@@ -780,14 +758,14 @@ def clark_minor_loop(
         # Major cycle: subtract from the rest, then regrow
         for t in range(n_touched):
             index = touched[t]
-            start = (spectrum.max_rmsf_index - index) % n_rmsf
+            start = (max_rmsf_index - index) % n_rmsf
             amount = pending[index]
             for chan in range(n_chan):
                 if not in_window[chan]:
                     resid[chan] -= amount * rmsf[(chan + start) % n_rmsf]
             pending[index] = 0
         if regrow:
-            _grow_adaptive_mask(spectrum, mask)
+            _grow_adaptive_mask(batch, settings, spec, mask)
             seed = seed_index(resid, mask_original, mask_threshold) if stalled else -1
             if seed >= 0:
                 mask[seed] = True
@@ -800,105 +778,79 @@ def clark_minor_loop(
 
 @numba.njit(cache=True, nogil=True)  # type: ignore[misc]
 def minor_loop_spectrum(
-    spectrum: HogbomSpectrum, results: HogbomBatchResults, row: int
+    batch: HogbomBatch, settings: HogbomSettings, results: HogbomBatchResults, spec: int
 ) -> None:
     """Hogbom minor loop over one spectrum: the compiled body of `minor_loop`.
 
     On divergence the residual and model are those at the lowest peak.
 
     Args:
-        spectrum (HogbomSpectrum): The spectrum and its settings; `resid` is a
-            copy of `resid_start`, cleaned in place.
-        results (HogbomBatchResults): Row `row` is filled in place.
-        row (int): Row of `results` for this spectrum.
+        batch (HogbomBatch): The spectra; row `spec` is cleaned in place.
+        settings (HogbomSettings): Loop settings.
+        results (HogbomBatchResults): Row `spec` is filled in place.
+        spec (int): Row to clean.
     """
-    if spectrum.update_mask and spectrum.adaptive:
+    resid, mask_original = batch.resid[spec], batch.mask_original[spec]
+    if settings.update_mask and settings.adaptive:
         # Start tight (seed only) so the RMSF sidelobe ringing sits off-source
         # and inflates the MAD; the incoming mask is the cap the mask grows in.
-        mask = np.zeros(spectrum.resid.size, dtype=np.bool_)
-        seed = seed_index(
-            spectrum.resid, spectrum.mask_original, spectrum.mask_threshold
-        )
+        mask = np.zeros(resid.size, dtype=np.bool_)
+        seed = seed_index(resid, mask_original, batch.mask_threshold[spec])
         if seed >= 0:
             mask[seed] = True
     else:
-        mask = spectrum.mask_original.copy()
+        mask = mask_original.copy()
     mask_start = mask.copy()
     # A NaN spreads to every channel, which only Hogbom follows
     clark = (
-        spectrum.clark
-        and spectrum.update_mask
-        and spectrum.adaptive
-        and bool(np.isfinite(spectrum.resid).all())
+        settings.clark
+        and settings.update_mask
+        and settings.adaptive
+        and bool(np.isfinite(resid).all())
     )
     if clark:
-        loop = clark_minor_loop(spectrum, mask, spectrum.max_iter)
+        loop = clark_minor_loop(batch, settings, spec, mask, settings.max_iter)
     else:
-        loop = hogbom_minor_loop(spectrum, mask, spectrum.max_iter)
+        loop = hogbom_minor_loop(batch, settings, spec, mask, settings.max_iter)
     model = loop.model
     if loop.stop == HogbomStop.DIVERGED:
         # The loop is deterministic, so the state at the lowest peak is a rerun
         # that stops at the iteration it was seen at.
-        spectrum.resid[:] = spectrum.resid_start
+        resid[:] = batch.resid_start[spec]
+        mask_rerun = mask_start.copy()
         if clark:
-            model = clark_minor_loop(spectrum, mask_start.copy(), loop.best_iter).model
+            model = clark_minor_loop(
+                batch, settings, spec, mask_rerun, loop.best_iter
+            ).model
         else:
-            model = hogbom_minor_loop(spectrum, mask_start.copy(), loop.best_iter).model
-    results.model[row] = model
-    results.mask[row] = mask
-    results.iter_count[row] = loop.iter_count
-    results.stop[row] = loop.stop
-    results.best_peak[row] = loop.best_peak
-    results.n_start[row] = np.count_nonzero(mask_start)
+            model = hogbom_minor_loop(
+                batch, settings, spec, mask_rerun, loop.best_iter
+            ).model
+    results.model[spec] = model
+    results.mask[spec] = mask
+    results.iter_count[spec] = loop.iter_count
+    results.stop[spec] = loop.stop
+    results.best_peak[spec] = loop.best_peak
+    results.n_start[spec] = np.count_nonzero(mask_start)
 
 
 @numba.njit(cache=True, nogil=True)  # type: ignore[misc]
 def _minor_loop_spectra(
-    batch: HogbomBatch, results: HogbomBatchResults, first: int, last: int
+    batch: HogbomBatch, settings: HogbomSettings, results: HogbomBatchResults
 ) -> None:
-    """`minor_loop_spectrum` on spectra (rows) `first` to `last - 1`, in turn.
-
-    Args:
-        batch (HogbomBatch): Spectra, RMSFs and settings.
-        results (HogbomBatchResults): Filled in place.
-        first (int): First spectrum to clean.
-        last (int): One past the last spectrum to clean.
-    """
-    for spec in range(first, last):
-        rmsf_row = spec if batch.rmsf.shape[0] > 1 else 0
-        spectrum = HogbomSpectrum(
-            resid=batch.resid[spec],
-            resid_start=batch.resid_start[spec],
-            mask_original=batch.mask_original[spec],
-            rmsf=batch.rmsf[rmsf_row],
-            max_rmsf_index=batch.max_rmsf_index[rmsf_row],
-            gain=batch.gain,
-            stopping_threshold=batch.stopping_threshold[spec],
-            mask_threshold=batch.mask_threshold[spec],
-            update_mask=batch.update_mask,
-            adaptive=batch.adaptive,
-            noise=batch.noise[spec],
-            stall_iters=batch.stall_iters,
-            cycle_factor=batch.cycle_factor,
-            noise_samples=batch.noise_samples,
-            clark=batch.clark,
-            start_iter=batch.start_iter[spec],
-            max_iter=batch.max_iter,
-            divergence_fraction=batch.divergence_fraction,
-        )
-        minor_loop_spectrum(spectrum, results, spec)
+    """`minor_loop_spectrum` on every spectrum, in turn."""
+    for spec in range(batch.resid.shape[0]):
+        minor_loop_spectrum(batch, settings, results, spec)
 
 
 @numba.njit(cache=True, nogil=True, parallel=True)  # type: ignore[misc]
-def _minor_loop_spectra_parallel(batch: HogbomBatch, results: HogbomBatchResults) -> None:
-    """`_minor_loop_spectra` over every spectrum, spread over numba's threads.
-
-    Args:
-        batch (HogbomBatch): As `_minor_loop_spectra`.
-        results (HogbomBatchResults): As `_minor_loop_spectra`.
-    """
+def _minor_loop_spectra_parallel(
+    batch: HogbomBatch, settings: HogbomSettings, results: HogbomBatchResults
+) -> None:
+    """`minor_loop_spectrum` on every spectrum, spread over numba's threads."""
     for spec in numba.prange(batch.resid.shape[0]):
-        _minor_loop_spectra(batch, results, spec, spec + 1)
+        # The prange index is unsigned, which numba mixes with int64 as float64
+        minor_loop_spectrum(batch, settings, results, np.int64(spec))
 
 
 def _check_per_spectrum(options: dict[str, Any], n_spectra: int) -> None:
@@ -994,6 +946,8 @@ def minor_loop(
         ),
         noise=np.full(n_spectra, per_spectrum["noise"], dtype=np.float64),
         start_iter=np.full(n_spectra, per_spectrum["start_iter"], dtype=np.int64),
+    )
+    settings = HogbomSettings(
         # gain * peak in the residuals' own precision, as NumPy does it
         gain=resid_start.real.dtype.type(minor_loop_options.gain),
         update_mask=minor_loop_options.update_mask,
@@ -1017,9 +971,9 @@ def minor_loop(
         # Spectra cost anything from microseconds to seconds, so hand them to
         # the threads one at a time rather than in equal blocks
         with numba.parallel_chunksize(1):
-            _minor_loop_spectra_parallel(batch, results)
+            _minor_loop_spectra_parallel(batch, settings, results)
     else:
-        _minor_loop_spectra(batch, results, 0, n_spectra)
+        _minor_loop_spectra(batch, settings, results)
     _log_stops(results)
     return MinorLoopResults(
         resid_fdf_arr=batch.resid,

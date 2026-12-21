@@ -1462,17 +1462,17 @@ def test_run_rmclean_passes_the_loop_options_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """cycle_factor, noise_samples and clark reach the minor loop of every block"""
-    seen: list[clean_mod.MinorLoopBatchOptions] = []
-    real = clean_mod.minor_loop_batch
+    seen: list[clean_mod.MinorLoopOptions] = []
+    real = clean_mod.minor_loop
 
     def spy(
-        arrays: clean_mod.MinorLoopBatchArrays, options: clean_mod.MinorLoopBatchOptions
-    ) -> clean_mod.MinorLoopBatchResults:
+        arrays: clean_mod.MinorLoopArrays, options: clean_mod.MinorLoopOptions
+    ) -> clean_mod.MinorLoopResults:
         seen.append(options)
-        result: clean_mod.MinorLoopBatchResults = real(arrays, options)
+        result: clean_mod.MinorLoopResults = real(arrays, options)
         return result
 
-    monkeypatch.setattr(clean_mod, "minor_loop_batch", spy)
+    monkeypatch.setattr(clean_mod, "minor_loop", spy)
     synth = rmsynth_3d(
         chunked(synthetic_cube.stokes_q, 3, 4),
         chunked(synthetic_cube.stokes_u, 3, 4),

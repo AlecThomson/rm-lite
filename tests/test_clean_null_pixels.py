@@ -317,13 +317,12 @@ def test_divergence_guard_never_fires_on_a_converging_clean(caplog) -> None:
             for update_mask in (False, True):
                 minor_loop(
                     MinorLoopArrays(
-                        resid_fdf_spectrum_mask=np.ma.array(
-                            spectrum.copy(), mask=np.zeros(n_phi, bool)
+                        resid_fdf_arr_mask=np.ma.array(
+                            spectrum[np.newaxis].copy(), mask=np.zeros((1, n_phi), bool)
                         ),
                         phi_arr_radm2=phi_arr_radm2,
                         phi_double_arr_radm2=phi_double_arr_radm2,
-                        rmsf_spectrum=rmsf_spectrum,
-                        rmsf_fwhm=fwhm,
+                        rmsf_arr=rmsf_spectrum,
                     ),
                     MinorLoopOptions(
                         max_iter=2000,
@@ -374,13 +373,12 @@ def test_divergence_guard_stops_and_keeps_the_best_state(caplog) -> None:
     with caplog.at_level(logging.WARNING, logger="rm-lite"):
         results = minor_loop(
             MinorLoopArrays(
-                resid_fdf_spectrum_mask=np.ma.array(
-                    spectrum, mask=np.zeros(n_phi, bool)
+                resid_fdf_arr_mask=np.ma.array(
+                    spectrum[np.newaxis], mask=np.zeros((1, n_phi), bool)
                 ),
                 phi_arr_radm2=phi_arr_radm2,
                 phi_double_arr_radm2=phi_double_arr_radm2,
-                rmsf_spectrum=rmsf_spectrum,
-                rmsf_fwhm=fwhm,
+                rmsf_arr=rmsf_spectrum,
             ),
             MinorLoopOptions(
                 max_iter=200,
@@ -392,10 +390,10 @@ def test_divergence_guard_stops_and_keeps_the_best_state(caplog) -> None:
         )
 
     assert "diverging" in caplog.text
-    assert results.iter_count < 200
+    assert (results.iter_count_arr < 200).all()
     # Reverted to the best state, not left at the runaway one.
     assert np.isclose(
-        float(np.nanmax(np.abs(results.resid_fdf_spectrum))),
+        float(np.nanmax(np.abs(results.resid_fdf_arr))),
         float(np.nanmax(np.abs(spectrum))),
     )
 
