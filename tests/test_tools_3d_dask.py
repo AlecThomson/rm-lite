@@ -2052,3 +2052,96 @@ def test_rmsynth_3d_from_fits_reads_a_stokes_i_model_cube(
         rtol=1e-5,
         atol=1e-6,
     )
+
+
+@pytest.mark.parametrize("fit_real", [False, True])
+def test_fitted_rmsf_width_is_each_pixels_own(
+    chunked: Callable[..., da.Array], fit_real: bool
+):
+    """With per-pixel RMSFs, `do_fit_rmsf` fits each pixel's, as 1D fits each
+    spectrum's."""
+    freq_arr_hz, stokes_q, stokes_u, weight_arr, inside = mosaic_cube(ny=4, nx=4)
+    synth = rmsynth_3d(
+        chunked(stokes_q, 2, 2),
+        chunked(stokes_u, 2, 2),
+        freq_arr_hz,
+        weight_arr=weight_arr,
+        d_phi_radm2=D_PHI_RADM2,
+        per_pixel_rmsf=True,
+        do_fit_rmsf=True,
+        do_fit_rmsf_real=fit_real,
+    )
+    fwhm_map = require(synth.fwhm_rmsf_map).compute()
+    for j, i in np.ndindex(fwhm_map.shape):
+        one = run_rmsynth(
+            freq_arr_hz,
+            stokes_q[:, j, i] + 1j * stokes_u[:, j, i],
+            np.full(freq_arr_hz.size, 1e-3 * (1 + 1j)),
+            d_phi_radm2=D_PHI_RADM2,
+            phi_max_radm2=float(synth.phi_arr_radm2.max()),
+            lam_sq_0_m2=synth.lam_sq_0_m2,
+            do_fit_rmsf=True,
+            do_fit_rmsf_real=fit_real,
+        )
+        np.testing.assert_allclose(
+            fwhm_map[j, i], one.fdf_parameters["fwhm_rmsf_radm2"].item(), rtol=1e-6
+        )
+    # Edge pixels lose the low band, so their RMSFs are wider
+    assert fwhm_map[0, 0] > fwhm_map[1, 1]
+
+
+@pytest.mark.filterwarnings("ignore: All channels masked")
+def test_rmclean_3d_uses_each_pixels_rmsf_width(chunked: Callable[..., da.Array]):
+    """A width map restores and measures each pixel with its own width."""
+    freq_arr_hz, stokes_q, stokes_u, weight_arr, _ = mosaic_cube(ny=4, nx=4)
+    synth = rmsynth_3d(
+        chunked(stokes_q, 2, 2),
+        chunked(stokes_u, 2, 2),
+        freq_arr_hz,
+        weight_arr=weight_arr,
+        d_phi_radm2=D_PHI_RADM2,
+        per_pixel_rmsf=True,
+        do_fit_rmsf=True,
+    )
+    fwhm_map = require(synth.fwhm_rmsf_map)
+    clean = run_rmclean(
+        synth.fdf_dirty_cube,
+        synth.rmsf_arr,
+        synth.phi_arr_radm2,
+        synth.phi_double_arr_radm2,
+        fwhm_map,
+        mask=MASK_THRESHOLD,
+        threshold=CLEAN_THRESHOLD,
+        fdf_noise=1e-3,
+        per_pixel_rmsf=synth.per_pixel_rmsf,
+    )
+    dirty_cube, rmsf_cube, fwhm_arr, clean_cube, peak_rm_error_map = compute(
+        synth.fdf_dirty_cube,
+        require(synth.rmsf_cube),
+        fwhm_map,
+        clean.clean_fdf_cube,
+        clean.peak_rm_error_map,
+    )
+    for j, i in np.ndindex(fwhm_arr.shape):
+        ref = rmclean(
+            RMSynthArrays(
+                dirty_fdf_arr=dirty_cube[:, j, i],
+                phi_arr_radm2=synth.phi_arr_radm2,
+                rmsf_arr=rmsf_cube[:, j, i],
+                phi_double_arr_radm2=synth.phi_double_arr_radm2,
+                fwhm_rmsf_arr=np.array(fwhm_arr[j, i]),
+            ),
+            RMCleanOptions(
+                mask=MASK_THRESHOLD, threshold=CLEAN_THRESHOLD, fdf_noise=1e-3
+            ),
+        )
+        np.testing.assert_allclose(clean_cube[:, j, i], ref.clean_fdf_arr, atol=1e-8)
+        peaks = calc_faraday_peaks(
+            clean_cube[:, j, i],
+            synth.phi_arr_radm2,
+            fwhm_rmsf_radm2=fwhm_arr[j, i],
+            fdf_error=1e-3,
+        )
+        np.testing.assert_allclose(
+            peak_rm_error_map[j, i], peaks.peak_rm_error_radm2, rtol=1e-10
+        )

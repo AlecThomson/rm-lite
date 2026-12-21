@@ -54,6 +54,8 @@ from rm_lite.utils.synthesis import (
     compute_theoretical_noise,
     derotate_to,
     error_from_weight,
+    fit_rmsf_widths,
+    get_fwhm_rmsf,
     get_rmsf_nufft,
     lam_sq_0_per_pixel,
     lambda2_to_freq,
@@ -80,6 +82,9 @@ class RMSynth3DResults(NamedTuple):
     """Faraday depths of the RMSF in rad/m^2"""
     fwhm_rmsf_radm2: float
     """RMSF FWHM in rad/m^2, analytic or fitted with `do_fit_rmsf`"""
+    fwhm_rmsf_map: da.Array | None
+    """Per-pixel RMSF FWHM, (ny, nx), lazy: each pixel's own RMSF fitted, with
+    `per_pixel_rmsf` and `do_fit_rmsf`. None otherwise"""
     lambda_sq_arr_m2: NDArray[np.floating]
     """Channel lambda^2 in m^2"""
     lam_sq_0_m2: float
@@ -155,17 +160,24 @@ def noise_weights(
     rmsynth_params: RMSynthParams,
     fdf_options: FDFOptions,
     noise_weight_arr: NDArray[np.floating] | da.Array | None = None,
+    complex_pol_error: NDArray[np.complexfloating] | da.Array | None = None,
 ) -> NoiseWeights:
     """The error and weights the FDF noise follows from, aligned to `pol_cube`, lazily.
 
     `noise_weight_arr` is the Q/U inverse variance, when `weight_arr` is not.
+    `complex_pol_error`, if given, is the Q/U error itself, Q and U apart.
     """
     aligned = _weight_arr_map_blocks_args(weight_arr, pol_cube)
-    noise_source = weight_arr if noise_weight_arr is None else noise_weight_arr
-    noise_aligned = _weight_arr_map_blocks_args(noise_source, pol_cube)
-    complex_pol_error = error_from_weight(
-        noise_aligned[0] if noise_aligned else noise_source
-    )
+    if complex_pol_error is None:
+        noise_source = weight_arr if noise_weight_arr is None else noise_weight_arr
+        noise_aligned = _weight_arr_map_blocks_args(noise_source, pol_cube)
+        complex_pol_error = error_from_weight(
+            noise_aligned[0] if noise_aligned else noise_source
+        )
+    else:
+        error_aligned = _weight_arr_map_blocks_args(complex_pol_error, pol_cube)
+        if error_aligned:
+            complex_pol_error = error_aligned[0]
     if np.ndim(complex_pol_error) == 1:
         # Spatial axes too, or it will not broadcast against the weight cube.
         complex_pol_error = broadcast_over_channels(complex_pol_error, pol_cube)
@@ -186,15 +198,23 @@ def fractional_theoretical_noise(
     weights: NoiseWeights,
     stokes_i_model_cube: da.Array,
     ref_flux_map: da.Array,
+    pol_cube: da.Array | None = None,
+    stokes_i_model_error_cube: da.Array | None = None,
 ) -> TheoreticalNoise:
     """Per-pixel FDF noise once Q/U have been divided by a Stokes I model.
 
-    Scales each channel's error by `ref_flux / model`, as the signal is. Reads
-    the model cube, so compute it with the FDF or the fit runs twice.
+    Scales each channel's error by `ref_flux / model`, as the signal is. With a
+    model error, the division adds it to the Q/U error (Q/U taken from the
+    undivided `pol_cube`), as the 1D tools do. Reads the model cube, so compute
+    it with the FDF or the fit runs twice.
     """
-    scaled_error = weights.complex_pol_error * (
-        ref_flux_map[np.newaxis, :, :] / stokes_i_model_cube
-    )
+    error = weights.complex_pol_error
+    if stokes_i_model_error_cube is not None and pol_cube is not None:
+        relative = stokes_i_model_error_cube / stokes_i_model_cube
+        error = np.hypot(error.real, pol_cube.real * relative) + 1j * np.hypot(
+            error.imag, pol_cube.imag * relative
+        )
+    scaled_error = error * (ref_flux_map[np.newaxis, :, :] / stokes_i_model_cube)
     return compute_theoretical_noise(
         complex_pol_error=scaled_error, weight_arr=weights.effective_weight
     )
@@ -257,6 +277,7 @@ def _shared_rmsf(
             ),
             lam_sq_0_m2=rmsynth_params.lam_sq_0_m2,
             do_fit_rmsf=fdf_options.do_fit_rmsf,
+            do_fit_rmsf_real=fdf_options.do_fit_rmsf_real,
             rmsf_fitting_size=fdf_options.rmsf_fitting_size,
             nthreads=nthreads,
         )
@@ -490,6 +511,27 @@ def _rmsf_on_block(
     return rmsf_result.rmsf_cube.reshape(n_phi_double, cy, cx)  # type: ignore[return-value]
 
 
+def _fit_rmsf_widths_on_block(
+    rmsf_block: NDArray[np.complexfloating],
+    *,
+    phi_double_arr_radm2: NDArray[np.floating],
+    fwhm_rmsf_radm2: float,
+    fdf_options: FDFOptions,
+    log_level: int,
+) -> NDArray[np.float64]:
+    """Each pixel's fitted RMSF FWHM for one block, as `get_rmsf_nufft` fits
+    one spectrum's."""
+    with quiet_logs(log_level):
+        fwhm_arr, _ = fit_rmsf_widths(
+            rmsf_block,
+            phi_double_arr_radm2=phi_double_arr_radm2,
+            fwhm_rmsf_radm2=fwhm_rmsf_radm2,
+            fitting_size=fdf_options.rmsf_fitting_size,
+            fit_real=fdf_options.do_fit_rmsf_real,
+        )
+    return fwhm_arr
+
+
 class PerPixelRMSF(NamedTuple):
     """What an RM-CLEAN block needs to build its own RMSF, so the RMSF cube is never held."""
 
@@ -600,9 +642,11 @@ def rmsynth_3d(
     n_samples: float | None = 10.0,
     weight_type: WeightType = "variance",
     robust: float | None = None,
+    complex_pol_error: NDArray[np.complexfloating] | da.Array | None = None,
     stokes_i: da.Array | None = None,
     stokes_i_error: NDArray[np.floating] | da.Array | None = None,
     stokes_i_model: da.Array | None = None,
+    stokes_i_model_error: NDArray[np.floating] | da.Array | None = None,
     estimate_stokes_i_noise: bool = False,
     fit_order: int = 2,
     fit_function: Literal["log", "linear"] = "log",
@@ -616,6 +660,7 @@ def rmsynth_3d(
     n_error_samples: int = 1000,
     per_pixel_rmsf: bool = False,
     do_fit_rmsf: bool = False,
+    do_fit_rmsf_real: bool = False,
     rmsf_fitting_size: float = 1.25,
     nufft_nthreads: int = 1,
     target_chunk_mb: float = 256,
@@ -645,6 +690,9 @@ def rmsynth_3d(
             Defaults to "variance".
         robust (float | None, optional): Briggs robust parameter, for "briggs".
             Defaults to None.
+        complex_pol_error (NDArray[np.complexfloating] | da.Array | None, optional):
+            Q + iU error, (n_freq,) or (n_freq, ny, nx), for the theoretical noise,
+            keeping Q and U apart. Defaults to the error `weight_arr` implies.
         stokes_i (da.Array | None, optional): Stokes I cube to fit per pixel.
             Defaults to None.
         stokes_i_error (NDArray[np.floating] | da.Array | None, optional): Stokes I
@@ -652,6 +700,9 @@ def rmsynth_3d(
             SNR. Defaults to None.
         stokes_i_model (da.Array | None, optional): Stokes I model cube, used as
             given in place of `stokes_i`. Defaults to None.
+        stokes_i_model_error (NDArray[np.floating] | da.Array | None, optional):
+            Error on `stokes_i_model`, (n_freq,) or (n_freq, ny, nx), added to the
+            Q/U errors. Defaults to None.
         estimate_stokes_i_noise (bool, optional): Estimate a per-channel error from
             `stokes_i` when none is given. Defaults to False.
         fit_order (int, optional): Stokes I fit order; negative picks the best
@@ -687,6 +738,9 @@ def rmsynth_3d(
             RM-CLEAN builds its own. Defaults to False.
         do_fit_rmsf (bool, optional): Fit the RMSF main lobe for
             `fwhm_rmsf_radm2`, rather than the analytic 3.8 / (lambda^2 range).
+            With `per_pixel_rmsf`, each pixel's is fitted too, into
+            `fwhm_rmsf_map`. Defaults to False.
+        do_fit_rmsf_real (bool, optional): Fit only the real part of the RMSF.
             Defaults to False.
         rmsf_fitting_size (float, optional): Fit window in analytic FWHMs.
             Defaults to 1.25.
@@ -720,6 +774,7 @@ def rmsynth_3d(
         robust=robust,
         lam_sq_0_m2=lam_sq_0_m2,
         do_fit_rmsf=do_fit_rmsf,
+        do_fit_rmsf_real=do_fit_rmsf_real,
         rmsf_fitting_size=rmsf_fitting_size,
         stokes_i_weighting=stokes_i_weighting,
         stokes_i_weight_alpha=stokes_i_weight_alpha,
@@ -808,6 +863,7 @@ def rmsynth_3d(
     )
 
     pol_cube = stokes_q + 1j * stokes_u
+    data_pol_cube = pol_cube
 
     # Optional per-pixel Stokes I fractional-polarization correction. Either a
     # model cube is supplied directly, or one is fitted per pixel; Q/U are then
@@ -836,6 +892,13 @@ def rmsynth_3d(
     coeff_names: tuple[str, ...] | None = None
     if stokes_i_model is not None:
         stokes_i_model_cube = stokes_i_model.rechunk(stokes_q.chunks)
+        if stokes_i_model_error is not None:
+            given_error = da.asarray(stokes_i_model_error)
+            if given_error.ndim == 1:
+                given_error = given_error[:, np.newaxis, np.newaxis]
+            stokes_i_model_error_cube = da.broadcast_to(
+                given_error, stokes_i_model_cube.shape
+            ).rechunk(stokes_q.chunks)
         alpha_map = da.map_blocks(
             alpha_from_model_block,
             stokes_i_model_cube,
@@ -901,13 +964,20 @@ def rmsynth_3d(
     # After any Stokes I division, so the blanking folded in is the blanking the
     # FDF is actually built from.
     weights = noise_weights(
-        weight_arr, pol_cube, rmsynth_params, fdf_options, noise_weight_arr
+        weight_arr,
+        pol_cube,
+        rmsynth_params,
+        fdf_options,
+        noise_weight_arr,
+        complex_pol_error,
     )
     if stokes_i_model_cube is not None and ref_flux_map is not None:
         theoretical_noise = fractional_theoretical_noise(
             weights=weights,
             stokes_i_model_cube=stokes_i_model_cube,
             ref_flux_map=ref_flux_map,
+            pol_cube=data_pol_cube,
+            stokes_i_model_error_cube=stokes_i_model_error_cube,
         )
     else:
         theoretical_noise = compute_theoretical_noise(*weights)
@@ -943,6 +1013,7 @@ def rmsynth_3d(
 
     rmsf_cube: da.Array | None = None
     rmsf_recipe: PerPixelRMSF | None = None
+    fwhm_rmsf_map: da.Array | None = None
     if per_pixel_rmsf:
         weight_args = _weight_arr_map_blocks_args(weight_arr, pol_cube)
         rmsf_recipe = PerPixelRMSF(
@@ -976,6 +1047,19 @@ def rmsynth_3d(
                 rmsynth_params.lam_sq_0_m2,
                 lam_sq_0_map,
             )
+        if do_fit_rmsf:
+            # Each pixel's RMSF at its own reference, as 1D fits each spectrum's,
+            # from the same analytic first guess
+            fwhm_rmsf_map = da.map_blocks(
+                _fit_rmsf_widths_on_block,
+                rmsf_cube,
+                drop_axis=0,
+                dtype=np.float64,
+                phi_double_arr_radm2=phi_double_arr_radm2,
+                fwhm_rmsf_radm2=get_fwhm_rmsf(rmsynth_params.lambda_sq_arr_m2)[0],
+                fdf_options=fdf_options,
+                log_level=log_level,
+            )
 
     return RMSynth3DResults(
         fdf_dirty_cube=fdf_dirty_cube,
@@ -983,6 +1067,7 @@ def rmsynth_3d(
         phi_arr_radm2=rmsynth_params.phi_arr_radm2,
         phi_double_arr_radm2=phi_double_arr_radm2,
         fwhm_rmsf_radm2=fwhm_rmsf_radm2,
+        fwhm_rmsf_map=fwhm_rmsf_map,
         lambda_sq_arr_m2=rmsynth_params.lambda_sq_arr_m2,
         lam_sq_0_m2=rmsynth_params.lam_sq_0_m2,
         lam_sq_0_map=lam_sq_0_map,
@@ -1204,6 +1289,7 @@ def rmsynth_3d_from_fits(
     n_error_samples: int = 1000,
     per_pixel_rmsf: bool = False,
     do_fit_rmsf: bool = False,
+    do_fit_rmsf_real: bool = False,
     rmsf_fitting_size: float = 1.25,
     nufft_nthreads: int = 1,
     target_chunk_mb: float = 256,
@@ -1239,8 +1325,8 @@ def rmsynth_3d_from_fits(
             estimate_stokes_i_noise, fit_order, fit_function, stokes_i_snr_cut,
             stokes_i_model_floor_sigma, stokes_i_robust_loss, stokes_i_f_scale,
             stokes_i_weighting, stokes_i_weight_alpha, model_error,
-            n_error_samples, per_pixel_rmsf, do_fit_rmsf, rmsf_fitting_size,
-            nufft_nthreads, target_chunk_mb, log_level: See `rmsynth_3d`.
+            n_error_samples, per_pixel_rmsf, do_fit_rmsf, do_fit_rmsf_real,
+            rmsf_fitting_size, nufft_nthreads, target_chunk_mb, log_level: See `rmsynth_3d`.
 
     Returns:
         RMSynth3DResults: As `rmsynth_3d`.
@@ -1363,6 +1449,7 @@ def rmsynth_3d_from_fits(
         n_error_samples=n_error_samples,
         per_pixel_rmsf=per_pixel_rmsf,
         do_fit_rmsf=do_fit_rmsf,
+        do_fit_rmsf_real=do_fit_rmsf_real,
         rmsf_fitting_size=rmsf_fitting_size,
         nufft_nthreads=nufft_nthreads,
         target_chunk_mb=target_chunk_mb,
