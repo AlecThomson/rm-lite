@@ -151,6 +151,10 @@ StokesIWeighting: TypeAlias = Literal["global", "per_pixel"]
 every pixel's weights by one field-wide spectrum, `per_pixel` by each pixel's own
 model. """
 
+WeightAlphaMode: TypeAlias = Literal["auto", "per_pixel"]
+""" How to pick the power-law index the Stokes I weights start from: one fitted
+to the field's mean Stokes I, or one fitted to each pixel's own. """
+
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class FDFOptions:
@@ -176,8 +180,8 @@ class FDFOptions:
     """Reference lambda^2 in m^2, or "auto"/"per_pixel" to derive one"""
     stokes_i_weighting: StokesIWeighting | None = "global"
     """How weights follow the Stokes I division; None keeps 1/sigma^2"""
-    stokes_i_weight_alpha: float | Literal["auto"] = "auto"
-    """Spectral index for "global" weighting, or "auto" to fit it"""
+    stokes_i_weight_alpha: float | WeightAlphaMode = "auto"
+    """Spectral index the Stokes I weights start from, or "auto"/"per_pixel" to fit it"""
 
     def __post_init__(self) -> None:
         if isinstance(self.lam_sq_0_m2, str):
@@ -205,22 +209,29 @@ class FDFOptions:
                 f"or None, got {self.stokes_i_weighting!r}."
             )
             raise ValueError(msg)
-        if self.stokes_i_weighting == "per_pixel" and self.lam_sq_0_m2 == "per_pixel":
+        if (
+            self.stokes_i_weighting == "per_pixel"
+            and self.lam_sq_0_m2 == "per_pixel"
+            and self.stokes_i_weight_alpha != "per_pixel"
+        ):
             # A per-pixel reference is taken from the weights before the Stokes I
-            # fit, so it could not follow weights that come from the fit.
+            # fit, so it could not follow weights that come from the fit. With
+            # each pixel's own power law it follows that, as in 1D.
             msg = (
-                "stokes_i_weighting='per_pixel' cannot be combined with "
-                "lam_sq_0_m2='per_pixel'."
+                "stokes_i_weighting='per_pixel' and lam_sq_0_m2='per_pixel' need "
+                "stokes_i_weight_alpha='per_pixel'."
             )
             raise ValueError(msg)
         alpha = self.stokes_i_weight_alpha
         bad_alpha = (
-            alpha != "auto" if isinstance(alpha, str) else not np.isfinite(alpha)
+            alpha not in get_args(WeightAlphaMode)
+            if isinstance(alpha, str)
+            else not np.isfinite(alpha)
         )
         if bad_alpha:
             msg = (
-                "stokes_i_weight_alpha must be 'auto' or a finite value, "
-                f"got {self.stokes_i_weight_alpha!r}."
+                f"stokes_i_weight_alpha must be one of {get_args(WeightAlphaMode)} "
+                f"or a finite value, got {self.stokes_i_weight_alpha!r}."
             )
             raise ValueError(msg)
         if self.d_phi_radm2 is None and self.n_samples is None:

@@ -22,7 +22,7 @@ from rm_lite.utils.fitting import (
     StokesIFitOptions,
     coefficient_errors,
     coefficient_names,
-    field_spectral_index,
+    spectrum_power_law_index,
 )
 from rm_lite.utils.logging import logger
 from rm_lite.utils.synthesis import (
@@ -32,6 +32,7 @@ from rm_lite.utils.synthesis import (
     StokesData,
     StokesIWeighting,
     TheoreticalNoise,
+    WeightAlphaMode,
     WeightType,
     _fractional_with_error,
     apply_weight_type,
@@ -162,17 +163,25 @@ def _spectrum_alpha(
     fit_options: StokesIFitOptions,
 ) -> float:
     """The power-law index for the weights, pinned or fitted to this spectrum."""
-    if fdf_options.stokes_i_weight_alpha != "auto":
+    if not isinstance(fdf_options.stokes_i_weight_alpha, str):
         return float(fdf_options.stokes_i_weight_alpha)
     model = stokes_data.stokes_i_model_arr
     spectrum = model if model is not None else stokes_data.stokes_i_arr
     assert spectrum is not None
-    return field_spectral_index(
-        da.from_array(np.asarray(spectrum)[:, np.newaxis, np.newaxis]),
-        None if model is not None else stokes_data.stokes_i_error_arr,
+    error = None if model is not None else stokes_data.stokes_i_error_arr
+    if model is None:
+        # On the channels Q and U have, as the Stokes I model is fitted
+        has_qu = np.isfinite(stokes_data.complex_pol_arr) & np.isfinite(
+            stokes_data.complex_pol_error
+        )
+        spectrum = np.where(has_qu, spectrum, np.nan)
+    alpha = spectrum_power_law_index(
         stokes_data.freq_arr_hz,
+        np.asarray(spectrum, dtype=np.float64),
+        np.zeros(len(spectrum)) if error is None else np.asarray(error, np.float64),
         fit_options,
     )
+    return alpha if np.isfinite(alpha) else 0.0
 
 
 def run_rmsynth(
@@ -593,7 +602,7 @@ def run_rmsynth_batch(
     stokes_i_robust_loss: RobustLoss = "cauchy",
     stokes_i_f_scale: float = 3.0,
     stokes_i_weighting: StokesIWeighting | None = "global",
-    stokes_i_weight_alpha: float | Literal["auto"] = "auto",
+    stokes_i_weight_alpha: float | WeightAlphaMode = "auto",
     moment_threshold_snr: float = 5.0,
     model_error: ModelErrorType | None = None,
     n_error_samples: int = 1000,
@@ -603,8 +612,11 @@ def run_rmsynth_batch(
 
     `run_rmsynth` for each spectrum, through `rm_lite.tools_3d.rmsynth.rmsynth_3d`.
     Tables have a row per spectrum, keyed by `spectrum`; arrays a leading spectrum
-    axis. The reference lambda^2 and weighting spectral index are shared, so the
-    spectra share one RMSF, unless `lam_sq_0_m2="per_pixel"` or they are pinned.
+    axis. As in `run_rmsynth`, "auto" fits the reference lambda^2 and weighting
+    spectral index to each spectrum, so no spectrum depends on the others in
+    the batch. That gives each spectrum its own RMSF. Spectra with the same
+    flags, and errors that differ only by a constant factor, share one once the
+    weighting spectral index is pinned.
 
     Args:
         freq_arr_hz (NDArray[np.floating]): Frequencies in Hz, (n_chan,).
@@ -656,6 +668,24 @@ def run_rmsynth_batch(
     with np.errstate(divide="ignore"):
         weight_arr = (1.0 / real_qu_error**2).astype(real_dtype)
     shared_error = bool((weight_arr == weight_arr[:1]).all())
+    differently_flagged = bool((qu_flagged != qu_flagged[:1]).any())
+    with np.errstate(invalid="ignore"):
+        weight_shape = weight_arr / np.sum(weight_arr, axis=1, keepdims=True)
+    proportional_weights = bool(
+        np.allclose(weight_shape, weight_shape[:1], rtol=1e-8, atol=0, equal_nan=True)
+    )
+    # Each spectrum's own index and reference, as `run_rmsynth`. A shared
+    # reference is the same where the spectra's weights are scaled copies.
+    own_alpha = (
+        has_stokes_i
+        and stokes_i_weighting is not None
+        and weight_type in get_args(NoiseWeightType)
+        and isinstance(stokes_i_weight_alpha, str)
+    )
+    if lam_sq_0_m2 == "auto" and (
+        own_alpha or not proportional_weights or differently_flagged
+    ):
+        lam_sq_0_m2 = "per_pixel"
     synth = rmsynth_3d(
         _as_cube(complex_pol_arr.real),
         _as_cube(complex_pol_arr.imag),
@@ -687,11 +717,11 @@ def run_rmsynth_batch(
         stokes_i_robust_loss=stokes_i_robust_loss,
         stokes_i_f_scale=stokes_i_f_scale,
         stokes_i_weighting=stokes_i_weighting,
-        stokes_i_weight_alpha=stokes_i_weight_alpha,
+        stokes_i_weight_alpha="per_pixel" if own_alpha else stokes_i_weight_alpha,
         model_error=model_error,
         n_error_samples=n_error_samples,
         # Each spectrum's own RMSF, as 1D, when they are flagged differently
-        per_pixel_rmsf=bool((qu_flagged != qu_flagged[:1]).any()),
+        per_pixel_rmsf=differently_flagged,
         do_fit_rmsf=do_fit_rmsf,
         do_fit_rmsf_real=do_fit_rmsf_real,
         rmsf_fitting_size=rmsf_fitting_size,

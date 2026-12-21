@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -857,6 +859,168 @@ def test_rmsynth_batch_rows_are_the_1d_results(with_stokes_i: bool) -> None:
     terms = pl.concat([r.stokes_i_terms for r in one_by_one])
     assert batch.stokes_i_terms.height == terms.height == (12 if with_stokes_i else 0)
     assert_frames_close(batch.stokes_i_terms.drop("spectrum"), terms)
+
+
+@pytest.mark.parametrize(
+    ("with_stokes_i", "stokes_i_weighting"),
+    [(False, "global"), (True, "global"), (True, "per_pixel"), (True, None)],
+)
+def test_rmsynth_batch_defaults_are_the_1d_results(
+    with_stokes_i: bool, stokes_i_weighting: str | None
+) -> None:
+    """With the reference and weighting spectral index left to "auto", each row
+    of the batch, and of its clean, is what 1D gives that spectrum."""
+    data = noisy_batch()
+    kwargs: dict[str, Any] = {
+        "d_phi_radm2": 5.0,
+        "phi_max_radm2": 1000.0,
+        "stokes_i_weighting": stokes_i_weighting,
+    }
+    stokes_i: dict[str, Any] = (
+        {
+            "stokes_i_arr": data.stokes_i_arr,
+            "stokes_i_error_arr": data.stokes_i_error_arr,
+        }
+        if with_stokes_i
+        else {}
+    )
+    batch = run_rmsynth_batch(
+        data.freq_arr_hz,
+        data.complex_pol_arr,
+        data.complex_pol_error,
+        **stokes_i,
+        **kwargs,
+    )
+    one_by_one = [
+        run_rmsynth(
+            data.freq_arr_hz,
+            data.complex_pol_arr[row],
+            data.complex_pol_error[row],
+            **{name: arr[row] for name, arr in stokes_i.items()},
+            **kwargs,
+        )
+        for row in range(4)
+    ]
+    assert_frames_close(
+        batch.fdf_parameters, pl.concat([r.fdf_parameters for r in one_by_one])
+    )
+    for group in ("fdf_arrs", "rmsf_arrs"):
+        for name in getattr(batch, group)._fields:
+            np.testing.assert_allclose(
+                getattr(getattr(batch, group), name),
+                np.stack([getattr(getattr(r, group), name) for r in one_by_one]),
+                rtol=1e-6,
+                atol=1e-12,
+                err_msg=f"{group}.{name}",
+            )
+    assert_frames_close(
+        run_rmclean_from_synth_batch(batch).fdf_parameters,
+        pl.concat([run_rmclean_from_synth(r).fdf_parameters for r in one_by_one]),
+    )
+
+
+def test_rmsynth_batch_row_does_not_depend_on_the_rest() -> None:
+    """A spectrum gives the same row alone as among others, by default."""
+    data = noisy_batch()
+
+    def rows(index: list[int]) -> pl.DataFrame:
+        return run_rmsynth_batch(
+            data.freq_arr_hz,
+            data.complex_pol_arr[index],
+            data.complex_pol_error[index],
+            stokes_i_arr=data.stokes_i_arr[index],
+            stokes_i_error_arr=data.stokes_i_error_arr[index],
+            spectrum_ids=index,
+            d_phi_radm2=5.0,
+            phi_max_radm2=1000.0,
+        ).fdf_parameters
+
+    alone = rows([2])
+    among = rows([3, 2, 0]).filter(pl.col("spectrum") == 2)
+    assert_frames_close(among, alone)
+
+
+@pytest.mark.parametrize(
+    ("pinned", "shared"),
+    [
+        ({}, False),
+        ({"lam_sq_0_m2": 0.1}, False),
+        ({"stokes_i_weight_alpha": -0.7}, True),
+    ],
+)
+def test_rmsynth_batch_shares_one_rmsf_only_when_pinned(
+    pinned: dict[str, Any], shared: bool
+) -> None:
+    """Spectra with the same flags and noise up to a scale share one RMSF, the
+    fast case, once the weighting spectral index is pinned; by default each has
+    its own."""
+    data = noisy_batch()
+    unflagged = [0, 2, 3]
+    batch = run_rmsynth_batch(
+        data.freq_arr_hz,
+        data.complex_pol_arr[unflagged],
+        data.complex_pol_error[unflagged],
+        stokes_i_arr=data.stokes_i_arr[unflagged],
+        stokes_i_error_arr=data.stokes_i_error_arr[unflagged],
+        **pinned,
+    )
+    assert (batch.rmsf_arrs.rmsf_complex_arr.strides[0] == 0) is shared
+
+
+def test_rmsynth_batch_speed() -> None:
+    """Each spectrum's own reference and RMSF cost under 3x the shared RMSF
+    (about 1.5x measured), and the batch stays well ahead of a 1D loop (about
+    2.5x measured). Best of repeats, as a busy runner only slows a run."""
+    data = noisy_batch(n_spec=128)
+    unflagged = np.isfinite(data.complex_pol_arr).all(axis=1)
+    pol = data.complex_pol_arr[unflagged]
+    pol_error = data.complex_pol_error[unflagged]
+    stokes_i, stokes_i_error = (
+        data.stokes_i_arr[unflagged],
+        data.stokes_i_error_arr[unflagged],
+    )
+
+    def batch(**kwargs: Any) -> None:
+        run_rmclean_from_synth_batch(
+            run_rmsynth_batch(
+                data.freq_arr_hz,
+                pol,
+                pol_error,
+                stokes_i_arr=stokes_i,
+                stokes_i_error_arr=stokes_i_error,
+                **kwargs,
+            )
+        )
+
+    def loop() -> None:
+        for row in range(pol.shape[0]):
+            run_rmclean_from_synth(
+                run_rmsynth(
+                    data.freq_arr_hz,
+                    pol[row],
+                    pol_error[row],
+                    stokes_i_arr=stokes_i[row],
+                    stokes_i_error_arr=stokes_i_error[row],
+                )
+            )
+
+    def best_of(run: Callable[[], None], repeats: int = 3) -> float:
+        times = []
+        for _ in range(repeats):
+            tick = time.perf_counter()
+            run()
+            times.append(time.perf_counter() - tick)
+        return min(times)
+
+    pinned = {"lam_sq_0_m2": 0.1, "stokes_i_weight_alpha": -0.7}
+    batch()
+    batch(**pinned)
+    loop()
+    default_time = best_of(batch)
+    pinned_time = best_of(lambda: batch(**pinned))
+    loop_time = best_of(loop, repeats=2)
+    assert default_time < 3 * pinned_time, (default_time, pinned_time)
+    assert 1.5 * default_time < loop_time, (default_time, loop_time)
 
 
 def test_rmsynth_batch_names_its_spectra() -> None:

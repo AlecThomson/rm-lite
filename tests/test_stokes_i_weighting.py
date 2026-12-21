@@ -86,7 +86,7 @@ def broadcast(spectrum: NDArray[np.floating], ny: int, nx: int) -> NDArray[np.fl
         ({"stokes_i_weighting": "bogus"}, "stokes_i_weighting must be one of"),
         (
             {"stokes_i_weighting": "per_pixel", "lam_sq_0_m2": "per_pixel"},
-            "cannot be combined",
+            "need stokes_i_weight_alpha='per_pixel'",
         ),
         ({"stokes_i_weight_alpha": np.nan}, "stokes_i_weight_alpha must be"),
         ({"stokes_i_weight_alpha": "bogus"}, "stokes_i_weight_alpha must be"),
@@ -295,6 +295,31 @@ def test_field_spectral_index_recovers_alpha() -> None:
         StokesIFitOptions(),
     )
     assert alpha == pytest.approx(-1.2, abs=0.02)
+
+
+def test_per_pixel_weight_alpha_fits_each_pixel() -> None:
+    """Each pixel's weights follow its own power law, and each gets its own
+    reference lambda^2 from them."""
+    alpha_true = np.array([[-0.3, -1.5]])
+    model = FREQ_ARR_HZ[:, None, None] ** alpha_true[None]
+    model = model / model[FREQ_ARR_HZ.size // 2]
+    stokes_q, stokes_u = thin_source(model, frac_pol=0.1, sigma=0.0)
+    synth = synth_with_model(
+        model,
+        stokes_q,
+        stokes_u,
+        sigma=0.01,
+        stokes_i_weight_alpha="per_pixel",
+        lam_sq_0_m2="per_pixel",
+    )
+    assert synth.stokes_i_weight_alpha == pytest.approx(alpha_true, abs=1e-6)
+    lambda_sq = freq_to_lambda2(FREQ_ARR_HZ)
+    lam_sq_0 = np.asarray(synth.lam_sq_0_map.compute())
+    for x, alpha in enumerate(alpha_true[0]):
+        weight = stokes_i_template(FREQ_ARR_HZ, alpha) ** 2
+        assert lam_sq_0[0, x] == pytest.approx(
+            np.sum(weight * lambda_sq) / weight.sum()
+        )
 
 
 @pytest.mark.parametrize("mode", ["global", "per_pixel"])
