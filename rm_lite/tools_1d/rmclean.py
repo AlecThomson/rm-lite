@@ -259,7 +259,6 @@ def run_rmclean_from_synth_batch(
     """Run RM-CLEAN on the results of `run_rmsynth_batch`.
 
     As `run_rmclean_from_synth` for each spectrum, scaled by its own noise.
-    The Performance page of the docs lists the options that cost the most.
 
     Args:
         rm_synth_1d_results (RMSynth1DBatchResults): Results from `run_rmsynth_batch`.
