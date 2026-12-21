@@ -54,6 +54,9 @@ def _robust_cost(
     scaled for the loss as scipy's `scale_for_robust_loss_function`, so a
     Gauss-Newton step and the covariance match `least_squares`.
 
+    See `scipy/optimize/_lsq/common.py::scale_for_robust_loss_function` and, for
+    the loss, `scipy/optimize/_lsq/least_squares.py::cauchy`.
+
     Args:
         params (NDArray[np.float64]): Model parameters.
         basis (NDArray[np.float64]): log10(freq / ref_freq) for a power law,
@@ -113,6 +116,70 @@ def _robust_cost(
 
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+def _flat_cauchy_cost(
+    flux: float,
+    stokes_i_arr: NDArray[np.float64],
+    sigma_arr: NDArray[np.float64],
+    f_scale: float,
+) -> float:
+    """Cauchy cost of a flat model at `flux`, as `_robust_cost` gives it"""
+    z = ((stokes_i_arr - flux) / sigma_arr / f_scale) ** 2
+    return float(0.5 * f_scale**2 * np.sum(np.log1p(z)))
+
+
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+def _flat_cauchy_fit(
+    stokes_i_arr: NDArray[np.float64],
+    sigma_arr: NDArray[np.float64],
+    f_scale: float,
+    flux: float,
+) -> tuple[float, bool]:
+    """Cauchy-loss fit of a flat model, a robust weighted mean.
+
+    Newton on the cost's exact curvature, else an IRLS step, which never raises
+    the cost. Converged once a step is under 1e-6 of the flux error, or no step
+    lowers the cost.
+
+    The flat model is an M-estimate of location (Huber & Ronchetti 2009, Robust
+    Statistics, 2nd ed.). IRLS: Holland & Welsch 1977, Communications in
+    Statistics: Theory and Methods 6, 813. It never raises the cost as it
+    minimises a surrogate above it (Lange, Hunter & Yang 2000, J. Comput. Graph.
+    Stat. 9, 1).
+
+    Args:
+        stokes_i_arr (NDArray[np.float64]): Stokes I.
+        sigma_arr (NDArray[np.float64]): 1-sigma errors.
+        f_scale (float): Cauchy loss scale in sigma.
+        flux (float): Starting flux.
+
+    Returns:
+        tuple[float, bool]: The flux, and whether it converged.
+    """
+    weight = 1.0 / sigma_arr**2
+    cost = _flat_cauchy_cost(flux, stokes_i_arr, sigma_arr, f_scale)
+    # A safeguard, as lm_fit's: past it, scipy fits
+    for _ in range(100):
+        resid = stokes_i_arr - flux
+        z = (resid / sigma_arr / f_scale) ** 2
+        grad = -np.sum(weight * resid / (1 + z))
+        hess = np.sum(weight * (1 - z) / (1 + z) ** 2)
+        irls_weight = weight / (1 + z)
+        irls = np.sum(irls_weight * stokes_i_arr) / np.sum(irls_weight)
+        trial = flux - grad / hess if hess > 0 else irls
+        trial_cost = _flat_cauchy_cost(trial, stokes_i_arr, sigma_arr, f_scale)
+        if not trial_cost <= cost:
+            trial = irls
+            trial_cost = _flat_cauchy_cost(trial, stokes_i_arr, sigma_arr, f_scale)
+        if not trial_cost <= cost:
+            return flux, True
+        step = trial - flux
+        flux, cost = trial, trial_cost
+        if abs(step) <= 1e-6 / np.sqrt(np.sum(irls_weight)):
+            return flux, True
+    return flux, False
+
+
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def lm_fit(
     x_arr: NDArray[np.float64],
     stokes_i_arr: NDArray[np.float64],
@@ -122,13 +189,18 @@ def lm_fit(
 ) -> LMFit:
     """Levenberg-Marquardt fit of a Stokes I model, compiled so threads can run it.
 
+    Levenberg 1944, Q. Appl. Math. 2, 164; Marquardt 1963, J. SIAM 11, 431; the
+    column scaling as Moré 1978, Lecture Notes in Mathematics 630, 105.
+
     Same optimum as `static_fit`'s `curve_fit` call: residuals divided by
     `sigma_arr`, the Cauchy loss with scipy's robust scaling, and the covariance
     as curve_fit's (pseudo-inverse of the loss-scaled Jacobian, absolute sigma).
     It returns not converged, for scipy to fit, when: `p0` starts or ends on its
     >= 0 bound, there are fewer channels than parameters, the cost or curvature
     is not finite, the damping runs away, 100 steps do not converge, more than
-    10% of channels sit past `f_scale`, or the covariance is not finite.
+    10% of channels sit past `f_scale`, or the covariance is not finite. A flat
+    model with the Cauchy loss is fitted by `_flat_cauchy_fit` instead, which
+    keeps it whatever the fraction past `f_scale`.
 
     Args:
         x_arr (NDArray[np.float64]): freq / ref_freq.
@@ -146,6 +218,18 @@ def lm_fit(
     if x_arr.size < n_param or params[0] <= 0:
         return LMFit(params, pcov, False)
     basis = np.log10(x_arr) if settings.log_model else x_arr
+    if n_param == 1 and settings.f_scale > 0:
+        # Gauss-Newton with the loss scaling below drops the curvature of every
+        # channel past f_scale, so it crawls when most are, as a flat model of a
+        # steep spectrum has them. With one parameter the exact curvature is cheap.
+        params[0], converged = _flat_cauchy_fit(
+            stokes_i_arr, sigma_arr, settings.f_scale, params[0]
+        )
+        if not converged or params[0] <= 0:
+            return LMFit(params, pcov, False)
+        current = _robust_cost(params, basis, stokes_i_arr, sigma_arr, settings)
+        pcov = _curve_fit_pcov(current.jac)
+        return LMFit(params, pcov, bool(np.all(np.isfinite(pcov))))
     current = _robust_cost(params, basis, stokes_i_arr, sigma_arr, settings)
     # Steps are measured against the errors, or against the data where that is
     # smaller (an unweighted fit has sigma = 1, in flux units): the mean squared
@@ -153,6 +237,7 @@ def lm_fit(
     snr_sq = min(1.0, float(np.mean((stokes_i_arr / sigma_arr) ** 2)))
     damping = 1e-3
     converged = False
+    # A safeguard: past it, scipy fits
     for _ in range(100):
         # Columns scaled to unit norm, as scipy's x_scale="jac": the powers of
         # log10(x) are nearly parallel over a band, and J^T J of the raw columns
@@ -201,7 +286,8 @@ def lm_fit(
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def _curve_fit_pcov(jac: NDArray[np.float64]) -> NDArray[np.float64]:
     """Covariance as `curve_fit` makes it: the Moore-Penrose inverse of J^T J,
-    dropping tiny singular values.
+    dropping tiny singular values. See `scipy/optimize/_minpack_py.py::curve_fit`,
+    where it takes the SVD of `res.jac`.
 
     Args:
         jac (NDArray[np.float64]): Jacobian, scaled for the loss.
