@@ -54,6 +54,9 @@ def _robust_cost(
     scaled for the loss as scipy's `scale_for_robust_loss_function`, so a
     Gauss-Newton step and the covariance match `least_squares`.
 
+    See `scipy/optimize/_lsq/common.py::scale_for_robust_loss_function` and, for
+    the loss, `scipy/optimize/_lsq/least_squares.py::cauchy`.
+
     Args:
         params (NDArray[np.float64]): Model parameters.
         basis (NDArray[np.float64]): log10(freq / ref_freq) for a power law,
@@ -137,6 +140,12 @@ def _flat_cauchy_fit(
     the cost. Converged once a step is under 1e-6 of the flux error, or no step
     lowers the cost.
 
+    The flat model is an M-estimate of location (Huber & Ronchetti 2009, Robust
+    Statistics, 2nd ed.). IRLS: Holland & Welsch 1977, Communications in
+    Statistics: Theory and Methods 6, 813. It never raises the cost as it
+    minimises a surrogate above it (Lange, Hunter & Yang 2000, J. Comput. Graph.
+    Stat. 9, 1).
+
     Args:
         stokes_i_arr (NDArray[np.float64]): Stokes I.
         sigma_arr (NDArray[np.float64]): 1-sigma errors.
@@ -148,6 +157,7 @@ def _flat_cauchy_fit(
     """
     weight = 1.0 / sigma_arr**2
     cost = _flat_cauchy_cost(flux, stokes_i_arr, sigma_arr, f_scale)
+    # A safeguard, as lm_fit's: past it, scipy fits
     for _ in range(100):
         resid = stokes_i_arr - flux
         z = (resid / sigma_arr / f_scale) ** 2
@@ -178,6 +188,9 @@ def lm_fit(
     settings: ModelSettings,
 ) -> LMFit:
     """Levenberg-Marquardt fit of a Stokes I model, compiled so threads can run it.
+
+    Levenberg 1944, Q. Appl. Math. 2, 164; Marquardt 1963, J. SIAM 11, 431; the
+    column scaling as Moré 1978, Lecture Notes in Mathematics 630, 105.
 
     Same optimum as `static_fit`'s `curve_fit` call: residuals divided by
     `sigma_arr`, the Cauchy loss with scipy's robust scaling, and the covariance
@@ -224,6 +237,7 @@ def lm_fit(
     snr_sq = min(1.0, float(np.mean((stokes_i_arr / sigma_arr) ** 2)))
     damping = 1e-3
     converged = False
+    # A safeguard: past it, scipy fits
     for _ in range(100):
         # Columns scaled to unit norm, as scipy's x_scale="jac": the powers of
         # log10(x) are nearly parallel over a band, and J^T J of the raw columns
@@ -272,7 +286,8 @@ def lm_fit(
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def _curve_fit_pcov(jac: NDArray[np.float64]) -> NDArray[np.float64]:
     """Covariance as `curve_fit` makes it: the Moore-Penrose inverse of J^T J,
-    dropping tiny singular values.
+    dropping tiny singular values. See `scipy/optimize/_minpack_py.py::curve_fit`,
+    where it takes the SVD of `res.jac`.
 
     Args:
         jac (NDArray[np.float64]): Jacobian, scaled for the loss.
