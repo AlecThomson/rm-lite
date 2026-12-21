@@ -15,11 +15,14 @@ from rm_lite.utils.fitting import (
     gaussian,
     gaussian_integrand,
 )
+from rm_lite.utils.spectra import faraday_simple_spectrum
 from rm_lite.utils.synthesis import (
     FDFOptions,
     StokesData,
     calc_faraday_moments,
     calc_faraday_peaks,
+    calculate_sigma_add,
+    cdf_percentile,
     compute_rmsynth_params,
     compute_theoretical_noise,
     create_fractional_spectra,
@@ -30,6 +33,7 @@ from rm_lite.utils.synthesis import (
     lambda2_to_freq,
     make_double_phi_arr,
     make_phi_arr,
+    measure_qu_complexity,
     polarisation_angle_deg,
     rmsynth_nufft,
 )
@@ -1150,3 +1154,106 @@ def test_fit_rmsf_window_stops_at_the_main_lobe():
 def test_rmsf_fitting_size_must_be_positive():
     with pytest.raises(ValueError, match="rmsf_fitting_size"):
         FDFOptions(rmsf_fitting_size=0)
+
+
+def rm_tools_sigma_add(
+    norm_resid: NDArray[np.float64], n_samples: int = 1000
+) -> tuple[float, float, float]:
+    """RM-Tools' `RMutils/util_RM.py::calc_sigma_add` at unit noise and zero
+    mean, loop and all: median, 15.72nd and 84.27th percentiles."""
+    y = norm_resid
+    y_range = np.nanmax(y + 1.0) - np.nanmin(y - 1.0)
+    grid = np.linspace(y_range / n_samples, y_range, n_samples)
+    ln_sigma_sum = np.zeros_like(grid)
+    chi_sq = np.zeros_like(grid)
+    for i, sigma_add in enumerate(grid):
+        var_total = np.ones_like(y) + sigma_add**2
+        ln_sigma_sum[i] = np.nansum(np.log(np.sqrt(var_total)))
+        chi_sq[i] = np.nansum(y**2 / var_total)
+    ln_prob = -np.log(grid) - y.size * np.log(2 * np.pi) / 2 - ln_sigma_sum - chi_sq / 2
+    prob = np.exp(ln_prob - np.nanmax(ln_prob))
+    cdf = np.cumsum(prob) / np.nansum(prob)
+    return (
+        float(np.interp(0.5, cdf, grid)),
+        float(np.interp(0.1572, cdf, grid)),
+        float(np.interp(0.8427, cdf, grid)),
+    )
+
+
+def test_sigma_add_matches_rm_tools() -> None:
+    rng = np.random.default_rng(11)
+    norm_resid = rng.normal(size=(6, 288)) * rng.uniform(0.8, 3.0, size=(6, 1))
+    result = calculate_sigma_add(norm_resid)
+    for row, resid in enumerate(norm_resid):
+        median, minus, plus = rm_tools_sigma_add(resid)
+        assert result.sigma_add[row] == pytest.approx(median, rel=1e-10)
+        assert result.sigma_add_minus[row] == pytest.approx(minus, rel=1e-10)
+        assert result.sigma_add_plus[row] == pytest.approx(plus, rel=1e-10)
+
+
+def test_flagged_channels_are_left_out_of_sigma_add() -> None:
+    """A NaN channel is no data, as if it had never been observed."""
+    rng = np.random.default_rng(12)
+    norm_resid = rng.normal(size=288) * 1.5
+    flagged = norm_resid.copy()
+    flagged[:40] = np.nan
+    np.testing.assert_allclose(
+        calculate_sigma_add(flagged).sigma_add,
+        calculate_sigma_add(norm_resid[40:]).sigma_add,
+        rtol=1e-12,
+    )
+
+
+def test_cdf_percentile_matches_interp() -> None:
+    rng = np.random.default_rng(13)
+    values = np.sort(rng.uniform(0, 5, size=(4, 50)), axis=-1)
+    cdf = np.cumsum(rng.uniform(size=(4, 50)), axis=-1)
+    cdf /= cdf[:, -1:]
+    for q in (0.0, 1.0, 15.72, 50.0, 84.27, 100.0):
+        expected = [np.interp(q / 100, c, v) for c, v in zip(cdf, values, strict=True)]
+        np.testing.assert_allclose(cdf_percentile(values, cdf, q), expected)
+
+
+def thin_spectra(
+    excess: float, n_spec: int = 8, seed: int = 14
+) -> tuple[NDArray[np.float64], NDArray[np.complex128], NDArray[np.complex128]]:
+    """Faraday-thin spectra at unit Q/U error, plus `excess` sigma of extra scatter."""
+    rng = np.random.default_rng(seed)
+    freq_arr_hz = np.linspace(800e6, 1088e6, 288)
+    model = faraday_simple_spectrum(freq_to_lambda2(freq_arr_hz), 20.0, 30.0, 50.0)
+    scale = np.sqrt(1.0 + excess**2)
+    noise = rng.normal(size=(n_spec, 288)) + 1j * rng.normal(size=(n_spec, 288))
+    error = np.full(288, 1.0 + 1.0j)
+    return freq_arr_hz, model + scale * noise, error
+
+
+def test_batched_sigma_add_matches_one_at_a_time() -> None:
+    freq_arr_hz, data, error = thin_spectra(excess=0.5)
+    batch = measure_qu_complexity(freq_arr_hz, data, error, 20.0, 30.0, 50.0)
+    for row, spectrum in enumerate(data):
+        one = measure_qu_complexity(freq_arr_hz, spectrum, error, 20.0, 30.0, 50.0)
+        for field in ("sigma_add_q", "sigma_add_u", "sigma_add_p"):
+            assert getattr(batch, field).sigma_add[row] == pytest.approx(
+                float(getattr(one, field).sigma_add), rel=1e-12
+            )
+
+
+def test_joint_sigma_add_recovers_the_injected_scatter() -> None:
+    """q and u share one likelihood (Van Eck et al. 2026, sec. 3.6.1): two sigma
+    of excess reads as two, where combining q and u in quadrature reads 2.8."""
+    freq_arr_hz, data, error = thin_spectra(excess=2.0)
+    joint = measure_qu_complexity(freq_arr_hz, data, error, 20.0, 30.0, 50.0)
+    np.testing.assert_allclose(joint.sigma_add_p.sigma_add, 2.0, rtol=0.1)
+    assert np.median(joint.sigma_add_p.sigma_add_minus) < 2.0
+    assert np.median(joint.sigma_add_p.sigma_add_plus) > 2.0
+
+
+def test_a_zero_error_gives_nan_sigma_add() -> None:
+    """Q and U errors of zero leave nothing to normalise by: NaN, quietly."""
+    freq_arr_hz, data, _ = thin_spectra(excess=0.0, n_spec=1)
+    result = measure_qu_complexity(
+        freq_arr_hz, data[0], np.full(288, 1.0 + 0.0j), 20.0, 30.0, 50.0
+    )
+    assert np.isfinite(result.sigma_add_q.sigma_add)
+    assert np.isnan(result.sigma_add_u.sigma_add)
+    assert np.isnan(result.sigma_add_p.sigma_add)

@@ -1335,14 +1335,18 @@ class RMSynthParams(NamedTuple):
 class SigmaAdd(NamedTuple):
     """Sigma_add complexity metrics"""
 
-    sigma_add: float
+    sigma_add: NDArray[np.float64]
     """Sigma_add median value"""
-    sigma_add_plus: float
-    """Sigma_add upper quartile"""
-    sigma_add_minus: float
-    """Sigma_add lower quartile"""
-    sigma_add_arrays: SigmaAddArrays
-    """Sigma_add arrays"""
+    sigma_add_plus: NDArray[np.float64]
+    """Sigma_add 84.27th percentile"""
+    sigma_add_minus: NDArray[np.float64]
+    """Sigma_add 15.72nd percentile"""
+    sigma_add_arr: NDArray[np.float64]
+    """Array of additional noise values"""
+    pdf: NDArray[np.float64]
+    """PDF array of the additional noise term"""
+    cdf: NDArray[np.float64]
+    """CDF array of the additional noise term"""
 
 
 class StokesSigmaAdd(NamedTuple):
@@ -1353,7 +1357,7 @@ class StokesSigmaAdd(NamedTuple):
     sigma_add_u: SigmaAdd
     """Sigma_add for Stokes U"""
     sigma_add_p: SigmaAdd
-    """Sigma_add for polarised intensity"""
+    """Sigma_add for Q and U in one likelihood (sigma_add,c of Van Eck et al. 2026)"""
 
 
 class RMSFParams(NamedTuple):
@@ -2588,8 +2592,10 @@ def get_fdf_parameters(
 
 def cdf_percentile(
     values: NDArray[np.float64], cdf: NDArray[np.float64], q: float = 50.0
-) -> float:
+) -> NDArray[np.float64]:
     """Return the value at a given percentile of a cumulative distribution function
+
+    `np.interp` along the last axis, for each spectrum at once.
 
     Args:
         values (NDArray[np.float64]): Array of values
@@ -2597,178 +2603,94 @@ def cdf_percentile(
         q (float, optional): Percentile. Defaults to 50.0.
 
     Returns:
-        float: Interpolated value at the given percentile
+        NDArray[np.float64]: Interpolated value at the given percentile
     """
-    return float(np.interp(q / 100.0, cdf, values))
-
-
-class SigmaAddArrays(NamedTuple):
-    pdf: NDArray[np.float64]
-    """PDF array of the additional noise term"""
-    cdf: NDArray[np.float64]
-    """CDF array of the additional noise term"""
-    sigma_add_arr: NDArray[np.float64]
-    """Array of additional noise values"""
-
-
-def calculate_sigma_add_arr(
-    y_arr: NDArray[np.float64],
-    dy_arr: NDArray[np.float64],
-    median: float | None = None,
-    noise: float | None = None,
-    n_samples: int = 1000,
-) -> SigmaAddArrays:
-    # Measure the median and MADFM of the input data if not provided.
-    # Used to overplot a normal distribution when debugging.
-    if median is None:
-        median = float(np.nanmedian(y_arr))
-    if noise is None:
-        noise = mad_std(y_arr)
-
-    # Sample the PDF of the additional noise term from a limit near zero to
-    # a limit of the range of the data, including error bars
-    y_range = np.nanmax(y_arr + dy_arr) - np.nanmin(y_arr - dy_arr)
-    sigma_add_arr = np.linspace(y_range / n_samples, y_range, n_samples)
-
-    # Model deviation from Gaussian as an additional noise term.
-    # Loop through the range of i additional noise samples and calculate
-    # chi-squared and sum(ln(sigma_total)), used later to calculate likelihood.
-    n_data = len(y_arr)
-
-    # Calculate sigma_sq_tot for all sigma_add values
-    sigma_sq_tot = dy_arr**2.0 + sigma_add_arr[:, None] ** 2.0
-
-    # Calculate ln_sigma_sum_arr for all sigma_add values
-    ln_sigma_sum_arr = np.nansum(np.log(np.sqrt(sigma_sq_tot)), axis=1)
-
-    # Calculate chi_sq_arr for all sigma_add values
-    chi_sq_arr = np.nansum((y_arr - median) ** 2.0 / sigma_sq_tot, axis=1)
-    ln_prob_arr = (
-        -np.log(sigma_add_arr)
-        - n_data * np.log(2.0 * np.pi) / 2.0
-        - ln_sigma_sum_arr
-        - chi_sq_arr / 2.0
-    )
-    ln_prob_arr -= np.nanmax(ln_prob_arr)
-    prob_arr = np.exp(ln_prob_arr)
-    # Normalize the area under the PDF to be 1
-    prob_arr /= np.nansum(prob_arr * np.diff(sigma_add_arr)[0])
-    # Calculate the CDF
-    cdf = np.cumsum(prob_arr) / np.nansum(prob_arr)
-
-    return SigmaAddArrays(
-        pdf=prob_arr,
-        cdf=cdf,
-        sigma_add_arr=sigma_add_arr,
-    )
+    target = q / 100.0
+    upper = np.clip(np.sum(cdf < target, axis=-1, keepdims=True), 1, cdf.shape[-1] - 1)
+    cdf_lo = np.take_along_axis(cdf, upper - 1, axis=-1)
+    cdf_hi = np.take_along_axis(cdf, upper, axis=-1)
+    val_lo = np.take_along_axis(values, upper - 1, axis=-1)
+    val_hi = np.take_along_axis(values, upper, axis=-1)
+    step = np.where(cdf_hi > cdf_lo, cdf_hi - cdf_lo, 1.0)
+    frac = np.clip((target - cdf_lo) / step, 0.0, 1.0)
+    result: NDArray[np.float64] = (val_lo + frac * (val_hi - val_lo))[..., 0]
+    return result
 
 
 def calculate_sigma_add(
-    y_arr: NDArray[np.float64],
-    dy_arr: NDArray[np.float64],
-    median: float | None = None,
-    noise: float | None = None,
-    n_samples: int = 1000,
+    norm_resid: NDArray[np.floating], n_samples: int = 1000
 ) -> SigmaAdd:
-    """Calculate the most likely value of additional scatter, assuming the
-    input data is drawn from a normal distribution. The total uncertainty on
-    each data point Y_i is modelled as dYtot_i**2 = dY_i**2 + dYadd**2."""
+    """Posterior of the excess scatter in error-normalised residuals.
 
-    sigma_add_arrays = calculate_sigma_add_arr(
-        y_arr=y_arr,
-        dy_arr=dy_arr,
-        median=median,
-        noise=noise,
-        n_samples=n_samples,
-    )
-
-    # Calculate the mean of the distribution and the +/- 1-sigma limits
-    sigma_add = cdf_percentile(
-        values=sigma_add_arrays.sigma_add_arr, cdf=sigma_add_arrays.cdf, q=50.0
-    )
-    sigma_add_minus = cdf_percentile(
-        values=sigma_add_arrays.sigma_add_arr, cdf=sigma_add_arrays.cdf, q=15.72
-    )
-    sigma_add_plus = cdf_percentile(
-        values=sigma_add_arrays.sigma_add_arr, cdf=sigma_add_arrays.cdf, q=84.27
-    )
-
-    return SigmaAdd(
-        sigma_add=sigma_add,
-        sigma_add_minus=sigma_add_minus,
-        sigma_add_plus=sigma_add_plus,
-        sigma_add_arrays=sigma_add_arrays,
-    )
+    Van Eck et al. 2026 (arXiv:2601.20092) eq. 15 with zero mean and
+    sigma_total^2 = 1 + sigma_add^2 (eq. 14 at unit noise), times the Jeffreys
+    prior 1/sigma_add (eq. 16), on the grid of RM-Tools'
+    `RMutils/util_RM.py::calc_sigma_add`. At unit noise every channel has the
+    same sigma_total, so the sums over channels reduce to sum(y^2) and the
+    number of channels, and NaN channels are left out of both. One posterior
+    per spectrum, along the last axis.
+    """
+    y = np.asarray(norm_resid, dtype=np.float64)
+    with warnings.catch_warnings():
+        # A spectrum with no finite channels, or a zero error, gives NaN
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        n_valid = np.sum(np.isfinite(y), axis=-1, keepdims=True)
+        sum_sq = np.nansum(y**2, axis=-1, keepdims=True)
+        # From near zero to the range of the data and its unit error bars
+        y_range = np.nanmax(y, axis=-1) - np.nanmin(y, axis=-1) + 2.0
+        sigma_add_arr = np.linspace(y_range / n_samples, y_range, n_samples, axis=-1)
+        var_total = 1.0 + sigma_add_arr**2
+        # The (2 pi)^(-n/2) of eq. 15 is the same at every sigma_add, so the
+        # normalisation takes it
+        ln_prob = (
+            -np.log(sigma_add_arr)
+            - 0.5 * n_valid * np.log(var_total)
+            - 0.5 * sum_sq / var_total
+        )
+        prob = np.exp(ln_prob - np.max(ln_prob, axis=-1, keepdims=True))
+        total = np.sum(prob, axis=-1, keepdims=True)
+        d_sigma_add = sigma_add_arr[..., 1:2] - sigma_add_arr[..., :1]
+        cdf = np.cumsum(prob, axis=-1) / total
+        return SigmaAdd(
+            sigma_add=cdf_percentile(sigma_add_arr, cdf, 50.0),
+            sigma_add_plus=cdf_percentile(sigma_add_arr, cdf, 84.27),
+            sigma_add_minus=cdf_percentile(sigma_add_arr, cdf, 15.72),
+            sigma_add_arr=sigma_add_arr,
+            pdf=prob / (total * d_sigma_add),
+            cdf=cdf,
+        )
 
 
 def measure_qu_complexity(
     freq_arr_hz: NDArray[np.float64],
     complex_pol_arr: NDArray[np.complexfloating],
     complex_pol_error: NDArray[np.complexfloating],
-    frac_pol: float,
-    psi0_deg: float,
-    rm_radm2: float,
+    frac_pol: float | NDArray[np.float64],
+    psi0_deg: float | NDArray[np.float64],
+    rm_radm2: float | NDArray[np.float64],
 ) -> StokesSigmaAdd:
-    # Create a RM-thin model to subtract
+    """Excess q and u scatter about a Faraday-thin model, sigma_add.
+
+    Van Eck et al. 2026 (arXiv:2601.20092) sec. 3.6.1, as RM-Tools'
+    `RMutils/util_RM.py::measure_qu_complexity`. Channels lie along the last
+    axis of `complex_pol_arr` and `complex_pol_error`, and `frac_pol`,
+    `psi0_deg` and `rm_radm2` hold one value per spectrum, shaped as the
+    leading axes, so a batch of spectra is measured at once.
+    """
     simple_model = faraday_simple_spectrum(
         lambda_sq_arr_m2=freq_to_lambda2(freq_arr_hz),
-        frac_pol=frac_pol,
-        psi0_deg=psi0_deg,
-        rm_radm2=rm_radm2,
+        frac_pol=np.expand_dims(frac_pol, -1),
+        psi0_deg=np.expand_dims(psi0_deg, -1),
+        rm_radm2=np.expand_dims(rm_radm2, -1),
     )
-
-    # Subtract the RM-thin model to create a residual q & u
     residual_qu = complex_pol_arr - simple_model
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", category=RuntimeWarning)
-
-        sigma_add_q = calculate_sigma_add(
-            y_arr=residual_qu.real / complex_pol_error.real,
-            dy_arr=np.ones_like(residual_qu.real),
-            median=0.0,
-            noise=1.0,
-        )
-        sigma_add_u = calculate_sigma_add(
-            y_arr=residual_qu.imag / complex_pol_error.imag,
-            dy_arr=np.ones_like(residual_qu.imag),
-            median=0.0,
-            noise=1.0,
-        )
-
-    sigma_add_p_arr = np.hypot(
-        sigma_add_q.sigma_add_arrays.sigma_add_arr,
-        sigma_add_u.sigma_add_arrays.sigma_add_arr,
-    )
-    sigma_add_p_pdf = np.hypot(
-        sigma_add_q.sigma_add_arrays.pdf,
-        sigma_add_u.sigma_add_arrays.pdf,
-    )
-    sigma_add_p_cdf = np.cumsum(sigma_add_p_pdf) / np.nansum(sigma_add_p_pdf)
-    sigma_add_p_val = cdf_percentile(
-        values=sigma_add_p_arr, cdf=sigma_add_p_cdf, q=50.0
-    )
-    sigma_add_p_minus = cdf_percentile(
-        values=sigma_add_p_arr, cdf=sigma_add_p_cdf, q=15.72
-    )
-    sigma_add_p_plus = cdf_percentile(
-        values=sigma_add_p_arr, cdf=sigma_add_p_cdf, q=84.27
-    )
-    sigma_add_p = SigmaAdd(
-        sigma_add=sigma_add_p_val,
-        sigma_add_minus=sigma_add_p_minus,
-        sigma_add_plus=sigma_add_p_plus,
-        sigma_add_arrays=SigmaAddArrays(
-            pdf=sigma_add_p_pdf,
-            cdf=sigma_add_p_cdf,
-            sigma_add_arr=sigma_add_p_arr,
-        ),
-    )
-
+    with np.errstate(divide="ignore", invalid="ignore"):
+        norm_q = residual_qu.real / complex_pol_error.real
+        norm_u = residual_qu.imag / complex_pol_error.imag
     return StokesSigmaAdd(
-        sigma_add_q=sigma_add_q,
-        sigma_add_u=sigma_add_u,
-        sigma_add_p=sigma_add_p,
+        sigma_add_q=calculate_sigma_add(norm_q),
+        sigma_add_u=calculate_sigma_add(norm_u),
+        sigma_add_p=calculate_sigma_add(np.concatenate([norm_q, norm_u], axis=-1)),
     )
 
 

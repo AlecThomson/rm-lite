@@ -46,7 +46,9 @@ def _burn_envelope(
 
 
 def _rotation(
-    lambda_sq_arr_m2: NDArray[np.float64], psi0_deg: float, rm_radm2: float
+    lambda_sq_arr_m2: NDArray[np.float64],
+    psi0_deg: float | NDArray[np.float64],
+    rm_radm2: float | NDArray[np.float64],
 ) -> NDArray[np.complexfloating]:
     """Faraday rotation phase e^{2i(psi0 + RM lambda^2)}."""
     return cast(
@@ -59,17 +61,17 @@ def _rotation(
 
 def faraday_simple_spectrum(
     lambda_sq_arr_m2: NDArray[np.float64],
-    frac_pol: float,
-    psi0_deg: float,
-    rm_radm2: float,
+    frac_pol: float | NDArray[np.float64],
+    psi0_deg: float | NDArray[np.float64],
+    rm_radm2: float | NDArray[np.float64],
 ) -> NDArray[np.complexfloating]:
     """Faraday-thin channel Q + iU: a single RM, flat polarised fraction.
 
     Args:
         lambda_sq_arr_m2 (NDArray[np.float64]): Channel lambda^2 in m^2.
-        frac_pol (float): Polarised fraction.
-        psi0_deg (float): Intrinsic polarisation angle in degrees.
-        rm_radm2 (float): RM in rad/m^2.
+        frac_pol (float | NDArray[np.float64]): Polarised fraction.
+        psi0_deg (float | NDArray[np.float64]): Intrinsic polarisation angle in degrees.
+        rm_radm2 (float | NDArray[np.float64]): RM in rad/m^2.
 
     Returns:
         NDArray[np.complexfloating]: Channel Q + iU.
