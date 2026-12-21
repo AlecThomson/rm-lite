@@ -4,6 +4,17 @@ The following notebooks should serve as a guide to using `rm-lite`. These
 notebooks are run during the automated testing, so if you can read this the
 examples should work as written.
 
+`rm-lite` logs only errors. To see progress and notes, such as why `rmsynth_3d`
+builds a per-pixel RMSF, lower its logger:
+
+```python
+import logging
+
+from rm_lite.utils.logging import logger
+
+logger.setLevel(logging.INFO)
+```
+
 ```{toctree}
 :maxdepth: 1
 :caption: Example notebooks:
