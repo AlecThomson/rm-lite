@@ -715,9 +715,9 @@ def rmsynth_3d(
         stokes_i_model_floor_sigma (float, optional): Blank a pixel whose model
             dips this many sigma below its Stokes I noise. 0 disables.
             Defaults to 0.01.
-        stokes_i_robust_loss (RobustLoss, optional): "cauchy", "soft_l1" or
-            "huber" to downweight channels far from the model; "linear" for plain
-            least squares, which is used anyway without an error. Defaults to "cauchy".
+        stokes_i_robust_loss (RobustLoss, optional): "cauchy" to downweight
+            channels far from the model; "linear" for plain least squares, which
+            is used anyway without an error. Defaults to "cauchy".
         stokes_i_f_scale (float, optional): Sigma beyond which a channel is
             downweighted. Defaults to 3.0.
         stokes_i_weighting ("global", "per_pixel", None, optional): Dividing by
