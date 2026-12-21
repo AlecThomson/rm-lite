@@ -868,8 +868,8 @@ def test_rmsynth_batch_rows_are_the_1d_results(with_stokes_i: bool) -> None:
 def test_rmsynth_batch_defaults_are_the_1d_results(
     with_stokes_i: bool, stokes_i_weighting: str | None
 ) -> None:
-    """With the reference and weighting spectral index left to "auto", each row
-    of the batch, and of its clean, is what 1D gives that spectrum."""
+    """With the reference and weighting spectral index left at their defaults,
+    each row of the batch, and of its clean, is what 1D gives that spectrum."""
     data = noisy_batch()
     kwargs: dict[str, Any] = {
         "d_phi_radm2": 5.0,
@@ -940,20 +940,49 @@ def test_rmsynth_batch_row_does_not_depend_on_the_rest() -> None:
     assert_frames_close(among, alone)
 
 
+def test_rmsynth_batch_auto_shares_one_reference() -> None:
+    """lam_sq_0_m2="auto" means what it does in 3D: one weighted mean over the
+    batch, between the spectra's own."""
+    data = noisy_batch()
+    unflagged = [0, 2, 3]
+
+    def references(**kwargs: Any) -> NDArray[np.float64]:
+        return np.asarray(
+            run_rmsynth_batch(
+                data.freq_arr_hz,
+                data.complex_pol_arr[unflagged],
+                data.complex_pol_error[unflagged],
+                stokes_i_arr=data.stokes_i_arr[unflagged],
+                stokes_i_error_arr=data.stokes_i_error_arr[unflagged],
+                d_phi_radm2=5.0,
+                phi_max_radm2=1000.0,
+                **kwargs,
+            ).fdf_parameters["lam_sq_0_m2"],
+            dtype=np.float64,
+        )
+
+    own = references()
+    shared = references(lam_sq_0_m2="auto")
+    assert np.ptp(own) > 0
+    np.testing.assert_allclose(shared, shared[0])
+    assert own.min() < shared[0] < own.max()
+
+
 @pytest.mark.parametrize(
     ("pinned", "shared"),
     [
         ({}, False),
         ({"lam_sq_0_m2": 0.1}, False),
         ({"stokes_i_weight_alpha": -0.7}, True),
+        ({"stokes_i_weight_alpha": "auto", "lam_sq_0_m2": "auto"}, True),
     ],
 )
 def test_rmsynth_batch_shares_one_rmsf_only_when_pinned(
     pinned: dict[str, Any], shared: bool
 ) -> None:
     """Spectra with the same flags and noise up to a scale share one RMSF, the
-    fast case, once the weighting spectral index is pinned; by default each has
-    its own."""
+    fast case, once the weighting spectral index is pinned or "auto"; by default
+    each has its own."""
     data = noisy_batch()
     unflagged = [0, 2, 3]
     batch = run_rmsynth_batch(

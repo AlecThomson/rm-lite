@@ -593,7 +593,7 @@ def run_rmsynth_batch(
     n_samples: float | None = 10.0,
     weight_type: WeightType = "variance",
     robust: float | None = None,
-    lam_sq_0_m2: float | LamSq0Mode = "auto",
+    lam_sq_0_m2: float | LamSq0Mode = "per_pixel",
     do_fit_rmsf: bool = False,
     do_fit_rmsf_real: bool = False,
     rmsf_fitting_size: float = 1.25,
@@ -602,7 +602,7 @@ def run_rmsynth_batch(
     stokes_i_robust_loss: RobustLoss = "cauchy",
     stokes_i_f_scale: float = 3.0,
     stokes_i_weighting: StokesIWeighting | None = "global",
-    stokes_i_weight_alpha: float | WeightAlphaMode = "auto",
+    stokes_i_weight_alpha: float | WeightAlphaMode = "per_pixel",
     moment_threshold_snr: float = 5.0,
     model_error: ModelErrorType | None = None,
     n_error_samples: int = 1000,
@@ -612,11 +612,12 @@ def run_rmsynth_batch(
 
     `run_rmsynth` for each spectrum, through `rm_lite.tools_3d.rmsynth.rmsynth_3d`.
     Tables have a row per spectrum, keyed by `spectrum`; arrays a leading spectrum
-    axis. As in `run_rmsynth`, "auto" fits the reference lambda^2 and weighting
-    spectral index to each spectrum, so no spectrum depends on the others in
-    the batch. That gives each spectrum its own RMSF. Spectra with the same
-    flags, and errors that differ only by a constant factor, share one once the
-    weighting spectral index is pinned.
+    axis. The options mean what they do in `rmsynth_3d`, with a spectrum for a
+    pixel, but the reference lambda^2 and weighting spectral index default to
+    "per_pixel": each spectrum's own, so each row is what `run_rmsynth` gives
+    that spectrum, whatever else is in the batch. Each spectrum then has its own
+    RMSF. Spectra with the same flags, and errors that differ only by a constant
+    factor, share one once the weighting spectral index is pinned or "auto".
 
     Args:
         freq_arr_hz (NDArray[np.floating]): Frequencies in Hz, (n_chan,).
@@ -633,11 +634,17 @@ def run_rmsynth_batch(
             `stokes_i_model_arr`, (n_spec, n_chan) or (n_chan,). Defaults to None.
         spectrum_ids (Sequence[Any] | NDArray[Any] | None, optional): Values for
             the `spectrum` column. Defaults to the position in the batch.
-        phi_max_radm2, d_phi_radm2, n_samples, weight_type, robust, lam_sq_0_m2,
+        lam_sq_0_m2 (float | LamSq0Mode, optional): Reference lambda^2 in m^2,
+            "auto" for one weighted mean over the batch, or "per_pixel" for each
+            spectrum's own. Defaults to "per_pixel".
+        stokes_i_weight_alpha (float | WeightAlphaMode, optional): Spectral
+            index the weights start from, "auto" to fit the batch's mean Stokes I,
+            or "per_pixel" to fit each spectrum's own. Defaults to "per_pixel".
+        phi_max_radm2, d_phi_radm2, n_samples, weight_type, robust,
             do_fit_rmsf, do_fit_rmsf_real, rmsf_fitting_size, fit_function,
             fit_order, stokes_i_robust_loss, stokes_i_f_scale, stokes_i_weighting,
-            stokes_i_weight_alpha, moment_threshold_snr, model_error,
-            n_error_samples, compute_sigma_add: See `run_rmsynth`.
+            moment_threshold_snr, model_error, n_error_samples, compute_sigma_add:
+            See `run_rmsynth`.
 
     Returns:
         RMSynth1DBatchResults: As `run_rmsynth`, per spectrum.
@@ -674,18 +681,17 @@ def run_rmsynth_batch(
     proportional_weights = bool(
         np.allclose(weight_shape, weight_shape[:1], rtol=1e-8, atol=0, equal_nan=True)
     )
-    # Each spectrum's own index and reference, as `run_rmsynth`. A shared
-    # reference is the same where the spectra's weights are scaled copies.
     own_alpha = (
         has_stokes_i
         and stokes_i_weighting is not None
         and weight_type in get_args(NoiseWeightType)
-        and isinstance(stokes_i_weight_alpha, str)
+        and stokes_i_weight_alpha == "per_pixel"
     )
-    if lam_sq_0_m2 == "auto" and (
+    if lam_sq_0_m2 == "per_pixel" and not (
         own_alpha or not proportional_weights or differently_flagged
     ):
-        lam_sq_0_m2 = "per_pixel"
+        # The same reference for every spectrum, so one RMSF is enough
+        lam_sq_0_m2 = "auto"
     synth = rmsynth_3d(
         _as_cube(complex_pol_arr.real),
         _as_cube(complex_pol_arr.imag),
@@ -717,7 +723,7 @@ def run_rmsynth_batch(
         stokes_i_robust_loss=stokes_i_robust_loss,
         stokes_i_f_scale=stokes_i_f_scale,
         stokes_i_weighting=stokes_i_weighting,
-        stokes_i_weight_alpha="per_pixel" if own_alpha else stokes_i_weight_alpha,
+        stokes_i_weight_alpha=stokes_i_weight_alpha,
         model_error=model_error,
         n_error_samples=n_error_samples,
         # Each spectrum's own RMSF, as 1D, when they are flagged differently
