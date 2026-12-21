@@ -17,8 +17,10 @@ from rm_lite.utils.fitting import power_law
 from rm_lite.utils.logging import logger
 from rm_lite.utils.synthesis import (
     FWHM,
+    TheoreticalNoise,
     calc_faraday_peaks,
     freq_to_lambda2,
+    get_fdf_parameters,
     get_fwhm_rmsf,
     lambda2_to_freq,
     make_phi_arr,
@@ -661,3 +663,62 @@ def test_without_stokes_i_the_model_arrays_are_nan(racs_data: MockData):
     assert np.isnan(arrs.stokes_i_model_error).all()
     assert arrs.stokes_i_model_arr.shape == arrs.freq_arr_hz.shape
     assert np.isfinite(arrs.complex_pol_arr).all()
+
+
+def test_fdf_parameters_of_a_stack_match_each_spectrum() -> None:
+    """A stack of FDFs gives, row by row, what each gives on its own, a
+    spectrum with no finite sample included."""
+    synth = [noisy_stokes_i_spectrum(lam_sq_0_m2=lsq) for lsq in (0.1, 0.12, 0.14)]
+    fdf_stack = np.stack([s.fdf_arrs.fdf_dirty_complex_arr for s in synth])
+    fdf_stack = np.concatenate([fdf_stack, np.full_like(fdf_stack[:1], np.nan)])
+    params = [s.fdf_parameters for s in synth] + [synth[0].fdf_parameters]
+    per_spectrum = {
+        name: np.array([float(p[name][0]) for p in params])
+        for name in ("lam_sq_0_m2", "fdf_error_noise", "fdf_q_noise", "fdf_u_noise")
+    }
+    ref_flux = np.array([1.9, 2.0, 2.1, 2.2])
+    arrs = synth[0].stokes_i_arrs
+    shared = {
+        "phi_arr_radm2": synth[0].fdf_arrs.phi_arr_radm2,
+        "fwhm_rmsf_radm2": float(params[0]["fwhm_rmsf_radm2"][0]),
+        "freq_arr_hz": arrs.freq_arr_hz,
+        "complex_pol_arr": arrs.complex_pol_arr,
+        "lambda_sq_arr_m2": arrs.lambda_sq_arr_m2,
+        "fit_function": "log",
+    }
+
+    def noise(row: slice | int) -> TheoreticalNoise:
+        return TheoreticalNoise(
+            fdf_error_noise=per_spectrum["fdf_error_noise"][row],
+            fdf_q_noise=per_spectrum["fdf_q_noise"][row],
+            fdf_u_noise=per_spectrum["fdf_u_noise"][row],
+        )
+
+    stacked = get_fdf_parameters(
+        fdf_arr=fdf_stack,
+        lam_sq_0_m2=per_spectrum["lam_sq_0_m2"],
+        stokes_i_reference_flux=ref_flux,
+        theoretical_noise=noise(slice(None)),
+        **shared,  # type: ignore[arg-type]
+    )
+    one_by_one = pl.concat(
+        [
+            get_fdf_parameters(
+                fdf_arr=fdf_stack[row],
+                lam_sq_0_m2=float(per_spectrum["lam_sq_0_m2"][row]),
+                stokes_i_reference_flux=float(ref_flux[row]),
+                theoretical_noise=noise(row),
+                **shared,  # type: ignore[arg-type]
+            )
+            for row in range(len(fdf_stack))
+        ]
+    )
+    assert stacked.height == 4
+    assert np.isnan(stacked["peak_pi_fit"][3])
+    for name in stacked.columns:
+        if stacked[name].dtype == pl.String:
+            assert stacked[name].equals(one_by_one[name])
+        else:
+            np.testing.assert_allclose(
+                stacked[name].to_numpy(), one_by_one[name].to_numpy(), rtol=1e-12
+            )
