@@ -469,9 +469,9 @@ def _run_rmsynth(
             rm_radm2=float(fdf_parameters["peak_rm_fit"][0]),
         ).sigma_add_p
         sigma_add_columns = {
-            "sigma_add": sigma_add.sigma_add,
-            "sigma_add_minus": sigma_add.sigma_add_minus,
-            "sigma_add_plus": sigma_add.sigma_add_plus,
+            "sigma_add": float(sigma_add.sigma_add),
+            "sigma_add_minus": float(sigma_add.sigma_add_minus),
+            "sigma_add_plus": float(sigma_add.sigma_add_plus),
         }
     fdf_parameters = fdf_parameters.hstack(
         frame_with_schema(
