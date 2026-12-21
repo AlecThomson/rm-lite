@@ -10,7 +10,10 @@ import numpy as np
 import polars as pl
 import pytest
 from numpy.typing import NDArray
-from rm_lite.tools_1d.rmclean import run_rmclean_from_synth
+from rm_lite.tools_1d.rmclean import (
+    run_rmclean_from_synth,
+    run_rmclean_from_synth_batch,
+)
 from rm_lite.tools_1d.rmsynth import RMSynth1DResults, run_rmsynth, run_rmsynth_batch
 from rm_lite.utils import clean as clean_mod
 from rm_lite.utils.fitting import power_law
@@ -843,4 +846,71 @@ def test_rmsynth_batch_names_its_spectra() -> None:
             data.complex_pol_arr,
             data.complex_pol_error,
             spectrum_ids=["only_one"],
+        )
+
+
+@pytest.mark.parametrize(
+    ("with_stokes_i", "multiscale"), [(False, False), (True, False), (True, True)]
+)
+def test_rmclean_batch_rows_are_the_1d_results(
+    with_stokes_i: bool, multiscale: bool
+) -> None:
+    """Each row and array of the batch clean is what `run_rmclean_from_synth`
+    gives that spectrum's 1D synthesis, flagged one included."""
+    data = noisy_batch()
+    kwargs: dict[str, Any] = {
+        "d_phi_radm2": 5.0,
+        "phi_max_radm2": 1000.0,
+        "lam_sq_0_m2": 0.1,
+        "stokes_i_weight_alpha": -0.7,
+    }
+    stokes_i: dict[str, Any] = (
+        {
+            "stokes_i_arr": data.stokes_i_arr,
+            "stokes_i_error_arr": data.stokes_i_error_arr,
+        }
+        if with_stokes_i
+        else {}
+    )
+    batch = run_rmclean_from_synth_batch(
+        run_rmsynth_batch(
+            data.freq_arr_hz,
+            data.complex_pol_arr,
+            data.complex_pol_error,
+            **stokes_i,
+            **kwargs,
+        ),
+        auto_mask=5,
+        multiscale=multiscale,
+    )
+    one_by_one = [
+        run_rmclean_from_synth(
+            run_rmsynth(
+                data.freq_arr_hz,
+                data.complex_pol_arr[row],
+                data.complex_pol_error[row],
+                **{name: arr[row] for name, arr in stokes_i.items()},
+                **kwargs,
+            ),
+            auto_mask=5,
+            multiscale=multiscale,
+        )
+        for row in range(4)
+    ]
+    assert batch.fdf_parameters["spectrum"].to_list() == [0, 1, 2, 3]
+    assert batch.clean_parameters["spectrum"].to_list() == [0, 1, 2, 3]
+    assert_frames_close(
+        batch.fdf_parameters, pl.concat([r.fdf_parameters for r in one_by_one])
+    )
+    assert_frames_close(
+        batch.clean_parameters, pl.concat([r.clean_parameters for r in one_by_one])
+    )
+    assert (batch.clean_parameters["n_iter"] > 0).all()
+    for name in batch.fdf_arrs._fields:
+        np.testing.assert_allclose(
+            getattr(batch.fdf_arrs, name),
+            np.stack([getattr(r.fdf_arrs, name) for r in one_by_one]),
+            rtol=1e-6,
+            atol=1e-9,
+            err_msg=name,
         )
