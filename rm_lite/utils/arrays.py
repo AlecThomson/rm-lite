@@ -117,6 +117,34 @@ def format_scalar_or_map(value: float | NDArray[np.float64] | da.Array) -> str:
     return f"{finite.min():0.3g} to {finite.max():0.3g} per pixel"
 
 
+def interp_rows(
+    x: NDArray[np.float64], xp: NDArray[np.float64], fp: NDArray[Any]
+) -> NDArray[Any]:
+    """`np.interp(x[i], xp, fp[i])` for every row `i` of `fp`, in one call.
+
+    Args:
+        x (NDArray[np.float64]): One point per row, (n_row,).
+        xp (NDArray[np.float64]): Ascending sample positions shared by every row, (n,).
+        fp (NDArray[Any]): Sample values, (n_row, n).
+
+    Returns:
+        NDArray[Any]: The interpolated values, (n_row,). Past either end of `xp`
+            the end value holds, as `np.interp`.
+    """
+    # The samples either side of each point. Capping `below` at the
+    # second-to-last sample keeps an `above` for points at or past the end.
+    below = np.clip(np.searchsorted(xp, x, side="right") - 1, 0, xp.size - 2)
+    above = below + 1
+    # How far along from `below` to `above` each point lies, held to the ends
+    weight = np.clip((x - xp[below]) / (xp[above] - xp[below]), 0.0, 1.0)
+
+    rows = np.arange(fp.shape[0])
+    fp_below = fp[rows, below]
+    fp_above = fp[rows, above]
+    result: NDArray[Any] = fp_below + weight * (fp_above - fp_below)
+    return result
+
+
 def nd_to_two_d(arr: NDArray[DType]) -> NDArray[DType]:
     """Convert an array to 2D.
 

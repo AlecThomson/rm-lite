@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from rm_lite.utils.arrays import (
     arange,
+    interp_rows,
     nb_median,
     nb_nanargmax_abs,
     nb_partition,
@@ -139,3 +140,13 @@ def test_nb_nanargmax_abs_matches_numpy() -> None:
     assert nb_nanargmax_abs(values[1]).tolist() == [expected[1]]
     # Ties go to the first, as np.argmax
     assert nb_nanargmax_abs(np.tile(values[1], 3)).tolist() == [expected[1]]
+
+
+def test_interp_rows_is_np_interp_per_row():
+    rng = np.random.default_rng(3)
+    xp = np.sort(rng.uniform(0, 10, 50))
+    fp = rng.normal(size=(6, 50)) + 1j * rng.normal(size=(6, 50))
+    # Inside, on a sample, on both ends, and past both ends
+    x = np.array([4.2, xp[17], xp[0], xp[-1], -3.0, 12.0])
+    expected = [np.interp(x[i], xp, fp[i]) for i in range(6)]
+    np.testing.assert_allclose(interp_rows(x, xp, fp), expected, rtol=1e-14)

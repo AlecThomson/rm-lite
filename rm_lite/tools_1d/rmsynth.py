@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import time
-from typing import Literal, NamedTuple, get_args
+from collections.abc import Sequence
+from typing import Any, Literal, NamedTuple, get_args
 
+import dask
 import dask.array as da
 import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 from scipy import interpolate
 
+from rm_lite.tools_3d.rmsynth import rmsynth_3d
 from rm_lite.utils.arrays import at_precision
 from rm_lite.utils.fitting import (
     FitResult,
@@ -28,7 +31,9 @@ from rm_lite.utils.synthesis import (
     NoiseWeightType,
     StokesData,
     StokesIWeighting,
+    TheoreticalNoise,
     WeightType,
+    _fractional_with_error,
     apply_weight_type,
     compute_rmsynth_params,
     compute_theoretical_noise,
@@ -46,7 +51,7 @@ from rm_lite.utils.synthesis import (
 
 
 class FDFArrays(NamedTuple):
-    """The dirty FDF"""
+    """The dirty FDF; a batch adds a leading spectrum axis"""
 
     phi_arr_radm2: NDArray[np.floating]
     """Faraday depths"""
@@ -55,7 +60,7 @@ class FDFArrays(NamedTuple):
 
 
 class RMSFArrays(NamedTuple):
-    """The RMSF"""
+    """The RMSF; a batch adds a leading spectrum axis"""
 
     phi2_arr_radm2: NDArray[np.floating]
     """Faraday depths, twice the FDF's range"""
@@ -64,7 +69,8 @@ class RMSFArrays(NamedTuple):
 
 
 class StokesIArrays(NamedTuple):
-    """The spectra RM-synthesis was run on, per channel"""
+    """The spectra RM-synthesis was run on, per channel; a batch adds a leading
+    spectrum axis"""
 
     freq_arr_hz: NDArray[np.floating]
     """Frequencies"""
@@ -95,6 +101,22 @@ class RMSynth1DResults(NamedTuple):
     """Spectra per channel"""
     stokes_i_terms: pl.DataFrame
     """Fitted Stokes I model terms, one row per term"""
+
+
+class RMSynth1DBatchResults(NamedTuple):
+    """Results of batched RM-synthesis: tables keyed by `spectrum`, numpy arrays
+    with a leading spectrum axis"""
+
+    fdf_parameters: pl.DataFrame
+    """FDF parameters, one row per spectrum"""
+    fdf_arrs: FDFArrays
+    """Dirty FDFs, (n_spec, n_phi)"""
+    rmsf_arrs: RMSFArrays
+    """RMSFs, (n_spec, n_phi_double)"""
+    stokes_i_arrs: StokesIArrays
+    """Spectra per channel, (n_spec, n_chan)"""
+    stokes_i_terms: pl.DataFrame
+    """Fitted Stokes I model terms, one row per spectrum and term"""
 
 
 stokes_i_terms_schema = pl.Schema(
@@ -462,11 +484,14 @@ def _run_rmsynth(
         pol_scale = 1.0 if ignore_stokes_i else stokes_i_reference_flux
         sigma_add = measure_qu_complexity(
             freq_arr_hz=stokes_data.freq_arr_hz,
-            complex_pol_arr=stokes_data.complex_pol_arr,
+            # Only the channels synthesis used, Q and U together
+            complex_pol_arr=np.where(
+                no_nan_idx, stokes_data.complex_pol_arr, complex(np.nan, np.nan)
+            ),
             complex_pol_error=stokes_data.complex_pol_error,
-            frac_pol=float(fdf_parameters["peak_pi_fit"][0]) / pol_scale,
-            psi0_deg=float(fdf_parameters["peak_pa0_fit_deg"][0]),
-            rm_radm2=float(fdf_parameters["peak_rm_fit"][0]),
+            frac_pol=fdf_parameters["peak_pi_fit"].item() / pol_scale,
+            psi0_deg=fdf_parameters["peak_pa0_fit_deg"].item(),
+            rm_radm2=fdf_parameters["peak_rm_fit"].item(),
         ).sigma_add_p
         sigma_add_columns = {
             "sigma_add": float(sigma_add.sigma_add),
@@ -511,5 +536,324 @@ def _run_rmsynth(
         stokes_i_arrs,
         _stokes_i_terms(
             fit_result, ref_freq_hz, fit_options.fit_function, fdf_dirty_arr.dtype
+        ),
+    )
+
+
+def _as_cube(spectra: NDArray[Any]) -> da.Array:
+    """(n_spec, n_chan) spectra as a (n_chan, n_spec, 1) cube for the 3D tools."""
+    return da.from_array(np.ascontiguousarray(np.asarray(spectra).T[:, :, np.newaxis]))
+
+
+def _per_spectrum(value: Any, n_spec: int) -> NDArray[Any]:
+    """A computed 3D map (n_spec, 1), or one value for all, as (n_spec,)."""
+    return np.broadcast_to(np.asarray(value, dtype=np.float64).reshape(-1), (n_spec,))
+
+
+def _stokes_i_terms_batch(
+    spectrum: pl.Series,
+    coeff_arr: NDArray[np.float64] | None,
+    coeff_error_arr: NDArray[np.float64] | None,
+    order_arr: NDArray[np.float64] | None,
+    names: tuple[str, ...] | None,
+    ref_freq_hz: NDArray[np.float64],
+    fit_function: Literal["log", "linear"],
+    dtype: np.typing.DTypeLike,
+) -> pl.DataFrame:
+    """`_stokes_i_terms` for every spectrum, with a `spectrum` column. Only
+    the terms each spectrum's fit kept, so none where it was not fitted."""
+    if coeff_arr is None or coeff_error_arr is None or order_arr is None or not names:
+        return pl.DataFrame({"spectrum": spectrum.clear()}).hstack(
+            frame_with_schema(stokes_i_terms_schema, dtype, {})
+        )
+    n_terms = np.where(np.isfinite(order_arr), order_arr + 1, 0).astype(int)
+    row, term = np.nonzero(np.arange(len(names))[np.newaxis, :] < n_terms[:, None])
+    # Indexed, not `gather`, which returns None under Python 3.15 with polars 1.42
+    return pl.DataFrame({"spectrum": spectrum[row]}).hstack(
+        frame_with_schema(
+            stokes_i_terms_schema,
+            dtype,
+            {
+                "term_name": [names[t] for t in term],
+                "term_value": coeff_arr[row, term],
+                "term_error": coeff_error_arr[row, term],
+                "ref_freq_hz": ref_freq_hz[row],
+                "fit_function": [fit_function] * row.size,
+            },
+        )
+    )
+
+
+def run_rmsynth_batch(
+    freq_arr_hz: NDArray[np.float64],
+    complex_pol_arr: NDArray[np.complexfloating],
+    complex_pol_error: NDArray[np.complexfloating],
+    stokes_i_arr: NDArray[np.float64] | None = None,
+    stokes_i_error_arr: NDArray[np.float64] | None = None,
+    stokes_i_model_arr: NDArray[np.float64] | None = None,
+    spectrum_ids: Sequence[Any] | NDArray[Any] | None = None,
+    phi_max_radm2: float | None = None,
+    d_phi_radm2: float | None = None,
+    n_samples: float | None = 10.0,
+    weight_type: WeightType = "variance",
+    robust: float | None = None,
+    lam_sq_0_m2: float | LamSq0Mode = "auto",
+    do_fit_rmsf: bool = False,
+    rmsf_fitting_size: float = 1.25,
+    fit_function: Literal["log", "linear"] = "log",
+    fit_order: int = 2,
+    stokes_i_robust_loss: RobustLoss = "cauchy",
+    stokes_i_f_scale: float = 3.0,
+    stokes_i_weighting: StokesIWeighting | None = "global",
+    stokes_i_weight_alpha: float | Literal["auto"] = "auto",
+    moment_threshold_snr: float = 5.0,
+    model_error: ModelErrorType | None = None,
+    n_error_samples: int = 1000,
+    compute_sigma_add: bool = True,
+) -> RMSynth1DBatchResults:
+    """Run RM-synthesis on a batch of 1D spectra at once.
+
+    `run_rmsynth` for many spectra on one frequency axis, run as a cube through
+    `rm_lite.tools_3d.rmsynth.rmsynth_3d`. The tables have one row per spectrum,
+    keyed by a `spectrum` column, and the arrays a leading spectrum axis; axes
+    and an RMSF the spectra share are broadcast views.
+
+    The reference lambda^2 and the weighting spectral index default to one for
+    the whole batch, as in 3D, so the spectra share one RMSF. Pass
+    `lam_sq_0_m2="per_pixel"` for each spectrum's own reference, or pin either.
+    TODO: a Stokes I model error, `do_fit_rmsf_real`, and separate Q and U
+    noise, which `run_rmsynth` has and the 3D tools do not yet.
+
+    Args:
+        freq_arr_hz (NDArray[np.float64]): Frequencies in Hz, (n_chan,).
+        complex_pol_arr (NDArray[np.complexfloating]): Q + iU, (n_spec, n_chan).
+        complex_pol_error (NDArray[np.complexfloating]): Q + iU errors,
+            (n_spec, n_chan), or (n_chan,) shared by every spectrum.
+        stokes_i_arr (NDArray[np.float64] | None, optional): Stokes I,
+            (n_spec, n_chan). Defaults to None.
+        stokes_i_error_arr (NDArray[np.float64] | None, optional): Stokes I
+            errors, (n_spec, n_chan) or (n_chan,). Defaults to None.
+        stokes_i_model_arr (NDArray[np.float64] | None, optional): Stokes I
+            model, (n_spec, n_chan), used as given. Defaults to None.
+        spectrum_ids (Sequence[Any] | NDArray[Any] | None, optional): One
+            identifier per spectrum for the `spectrum` column. Defaults to the
+            position in the batch.
+        moment_threshold_snr, model_error, n_error_samples, compute_sigma_add,
+            and the rest: See `run_rmsynth` and `rmsynth_3d`.
+
+    Returns:
+        RMSynth1DBatchResults: As `run_rmsynth`, one row per spectrum and a leading
+            spectrum axis on every array.
+    """
+    complex_pol_arr = np.atleast_2d(complex_pol_arr)
+    n_spec, n_chan = complex_pol_arr.shape
+    spectrum = pl.Series(
+        "spectrum", np.arange(n_spec) if spectrum_ids is None else spectrum_ids
+    )
+    if spectrum.len() != n_spec:
+        msg = f"Got {spectrum.len()} spectrum_ids for {n_spec} spectra."
+        raise ValueError(msg)
+    complex_pol_error = np.broadcast_to(complex_pol_error, (n_spec, n_chan))
+    if stokes_i_arr is not None and stokes_i_error_arr is None:
+        logger.warning(
+            "Stokes I errors not provided. No fractional polarization will be calculated."
+        )
+        stokes_i_arr = None
+    has_stokes_i = stokes_i_arr is not None or stokes_i_model_arr is not None
+    qu_flagged = ~(np.isfinite(complex_pol_arr) & np.isfinite(complex_pol_error))
+    if stokes_i_arr is not None:
+        # As 1D, Stokes I is fitted on the channels Q and U have
+        stokes_i_arr = np.where(qu_flagged, np.nan, stokes_i_arr)
+
+    real_dtype = complex_pol_arr.real.dtype
+    # The weight 1D takes from the error: the mean of Q and U, squared
+    real_qu_error = np.abs(complex_pol_error.real + complex_pol_error.imag) / 2.0
+    with np.errstate(divide="ignore"):
+        weight_arr = (1.0 / real_qu_error**2).astype(real_dtype)
+    shared_error = bool((weight_arr == weight_arr[:1]).all())
+    synth = rmsynth_3d(
+        _as_cube(complex_pol_arr.real),
+        _as_cube(complex_pol_arr.imag),
+        freq_arr_hz,
+        weight_arr=weight_arr[0] if shared_error else _as_cube(weight_arr),
+        lam_sq_0_m2=lam_sq_0_m2,
+        phi_max_radm2=phi_max_radm2,
+        d_phi_radm2=d_phi_radm2,
+        n_samples=n_samples,
+        weight_type=weight_type,
+        robust=robust,
+        stokes_i=None if stokes_i_arr is None else _as_cube(stokes_i_arr),
+        stokes_i_error=None
+        if stokes_i_error_arr is None
+        else _as_cube(np.broadcast_to(stokes_i_error_arr, (n_spec, n_chan))),
+        stokes_i_model=None
+        if stokes_i_model_arr is None
+        else _as_cube(stokes_i_model_arr),
+        fit_order=fit_order,
+        fit_function=fit_function,
+        stokes_i_snr_cut=None,
+        stokes_i_robust_loss=stokes_i_robust_loss,
+        stokes_i_f_scale=stokes_i_f_scale,
+        stokes_i_weighting=stokes_i_weighting,
+        stokes_i_weight_alpha=stokes_i_weight_alpha,
+        model_error=model_error,
+        n_error_samples=n_error_samples,
+        # Each spectrum's own RMSF, as 1D, when they are flagged differently
+        per_pixel_rmsf=bool((qu_flagged != qu_flagged[:1]).any()),
+        do_fit_rmsf=do_fit_rmsf,
+        rmsf_fitting_size=rmsf_fitting_size,
+    )
+    (
+        fdf_cube,
+        rmsf_cube,
+        lam_sq_0_map,
+        noise,
+        model_cube,
+        model_error_cube,
+        ref_flux_map,
+        ref_freq,
+        coeff_cube,
+        coeff_error_cube,
+        order_map,
+    ) = dask.compute(
+        synth.fdf_dirty_cube,
+        synth.rmsf_cube,
+        synth.lam_sq_0_map,
+        synth.theoretical_noise,
+        synth.stokes_i_model_cube,
+        synth.stokes_i_model_error_cube,
+        synth.stokes_i_ref_flux_map,
+        synth.stokes_i_ref_freq_hz,
+        synth.stokes_i_coeff_cube,
+        synth.stokes_i_coeff_error_cube,
+        synth.stokes_i_model_order_map,
+    )
+
+    def spectra(cube: NDArray[Any] | None) -> NDArray[Any] | None:
+        return None if cube is None else np.asarray(cube)[:, :, 0].T
+
+    fdf_arr = spectra(fdf_cube)
+    assert fdf_arr is not None
+    model_arr = spectra(model_cube)
+    model_error_arr = spectra(model_error_cube)
+    theoretical_noise = TheoreticalNoise(
+        *(_per_spectrum(field, n_spec) for field in noise)
+    )
+    lam_sq_0_arr = _per_spectrum(lam_sq_0_map, n_spec)
+    ref_flux_arr = _per_spectrum(
+        np.nan if ref_flux_map is None else ref_flux_map, n_spec
+    )
+
+    # As 1D, the Q/U that RM-synthesis saw: fractional, with the model error
+    # added to their errors when there is one
+    frac_pol_arr, frac_pol_error = complex_pol_arr, complex_pol_error
+    flag_arr = (
+        np.isfinite(complex_pol_arr)
+        & np.isfinite(complex_pol_error)
+        & np.isfinite(freq_arr_hz)
+    )
+    if model_arr is not None:
+        division_error = (
+            np.zeros_like(model_arr) if model_error_arr is None else model_error_arr
+        )
+        q_frac, q_error = _fractional_with_error(
+            complex_pol_arr.real, complex_pol_error.real, model_arr, division_error
+        )
+        u_frac, u_error = _fractional_with_error(
+            complex_pol_arr.imag, complex_pol_error.imag, model_arr, division_error
+        )
+        frac_pol_arr, frac_pol_error = q_frac + 1j * u_frac, q_error + 1j * u_error
+        if stokes_i_arr is not None and stokes_i_error_arr is not None:
+            flag_arr &= np.isfinite(stokes_i_arr) & np.isfinite(
+                np.broadcast_to(stokes_i_error_arr, (n_spec, n_chan))
+            )
+
+    fdf_parameters = get_fdf_parameters(
+        fdf_arr=fdf_arr,
+        phi_arr_radm2=synth.phi_arr_radm2,
+        fwhm_rmsf_radm2=synth.fwhm_rmsf_radm2,
+        freq_arr_hz=freq_arr_hz,
+        complex_pol_arr=complex_pol_arr,
+        lambda_sq_arr_m2=synth.lambda_sq_arr_m2,
+        lam_sq_0_m2=lam_sq_0_arr,
+        stokes_i_reference_flux=ref_flux_arr,
+        theoretical_noise=theoretical_noise,
+        fit_function=fit_function,
+        moment_threshold_snr=moment_threshold_snr,
+    )
+    sigma_add_columns: dict[str, Any] = dict.fromkeys(
+        sigma_add_schema.names(), np.full(n_spec, np.nan)
+    )
+    if compute_sigma_add:
+        # Against the dirty FDF peak, back in the Q/U units, as `run_rmsynth`
+        pol_scale = ref_flux_arr if has_stokes_i else 1.0
+        sigma_add = measure_qu_complexity(
+            freq_arr_hz=freq_arr_hz,
+            # Only the channels synthesis used, Q and U together
+            complex_pol_arr=np.where(flag_arr, frac_pol_arr, complex(np.nan, np.nan)),
+            complex_pol_error=frac_pol_error,
+            frac_pol=fdf_parameters["peak_pi_fit"].to_numpy() / pol_scale,
+            psi0_deg=fdf_parameters["peak_pa0_fit_deg"].to_numpy(),
+            rm_radm2=fdf_parameters["peak_rm_fit"].to_numpy(),
+        ).sigma_add_p
+        sigma_add_columns = {
+            "sigma_add": sigma_add.sigma_add,
+            "sigma_add_minus": sigma_add.sigma_add_minus,
+            "sigma_add_plus": sigma_add.sigma_add_plus,
+        }
+    fdf_parameters = pl.DataFrame([spectrum]).hstack(
+        fdf_parameters.hstack(
+            frame_with_schema(
+                sigma_add_schema, complex_pol_arr.dtype, sigma_add_columns
+            )
+        )
+    )
+
+    dtype = complex_pol_arr.dtype
+    n_phi_double = synth.phi_double_arr_radm2.size
+    rmsf_arr = (
+        np.broadcast_to(synth.rmsf_arr, (n_spec, n_phi_double))
+        if rmsf_cube is None
+        else spectra(rmsf_cube)
+    )
+    no_model = np.full((n_spec, n_chan), np.nan)
+
+    def each(arr: NDArray[Any]) -> NDArray[Any]:
+        """A shared array, at the data's precision, as a view per spectrum."""
+        shared = at_precision(np.asarray(arr), dtype)
+        return np.broadcast_to(shared, (n_spec, *shared.shape))
+
+    return RMSynth1DBatchResults(
+        fdf_parameters=fdf_parameters,
+        fdf_arrs=FDFArrays(
+            phi_arr_radm2=each(synth.phi_arr_radm2),
+            fdf_dirty_complex_arr=at_precision(fdf_arr, dtype),
+        ),
+        rmsf_arrs=RMSFArrays(
+            phi2_arr_radm2=each(synth.phi_double_arr_radm2),
+            rmsf_complex_arr=at_precision(np.asarray(rmsf_arr), dtype),
+        ),
+        stokes_i_arrs=StokesIArrays(
+            freq_arr_hz=each(freq_arr_hz),
+            lambda_sq_arr_m2=each(synth.lambda_sq_arr_m2),
+            stokes_i_model_arr=at_precision(
+                no_model if model_arr is None else model_arr, dtype
+            ),
+            stokes_i_model_error=at_precision(
+                no_model if model_error_arr is None else model_error_arr, dtype
+            ),
+            flag_arr=flag_arr,
+            complex_pol_arr=at_precision(frac_pol_arr, dtype),
+            complex_pol_error=at_precision(frac_pol_error, dtype),
+        ),
+        stokes_i_terms=_stokes_i_terms_batch(
+            spectrum,
+            spectra(coeff_cube),
+            spectra(coeff_error_cube),
+            None if order_map is None else _per_spectrum(order_map, n_spec),
+            synth.stokes_i_coeff_names,
+            _per_spectrum(np.nan if ref_freq is None else ref_freq, n_spec),
+            fit_function,
+            dtype,
         ),
     )

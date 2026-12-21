@@ -4,25 +4,31 @@ from __future__ import annotations
 
 from importlib import resources
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import numpy as np
 import polars as pl
 import pytest
 from numpy.typing import NDArray
-from rm_lite.tools_1d.rmclean import run_rmclean_from_synth
-from rm_lite.tools_1d.rmsynth import RMSynth1DResults, run_rmsynth
+from rm_lite.tools_1d.rmclean import (
+    run_rmclean_from_synth,
+    run_rmclean_from_synth_batch,
+)
+from rm_lite.tools_1d.rmsynth import RMSynth1DResults, run_rmsynth, run_rmsynth_batch
 from rm_lite.utils import clean as clean_mod
 from rm_lite.utils.fitting import power_law
 from rm_lite.utils.logging import logger
 from rm_lite.utils.synthesis import (
     FWHM,
+    TheoreticalNoise,
     calc_faraday_peaks,
     freq_to_lambda2,
+    get_fdf_parameters,
     get_fwhm_rmsf,
     lambda2_to_freq,
     make_phi_arr,
     rmsynth_nufft,
+    sigma_add_schema,
 )
 
 
@@ -661,3 +667,275 @@ def test_without_stokes_i_the_model_arrays_are_nan(racs_data: MockData):
     assert np.isnan(arrs.stokes_i_model_error).all()
     assert arrs.stokes_i_model_arr.shape == arrs.freq_arr_hz.shape
     assert np.isfinite(arrs.complex_pol_arr).all()
+
+
+def test_fdf_parameters_of_a_stack_match_each_spectrum() -> None:
+    """A stack of FDFs gives, row by row, what each gives on its own, a
+    spectrum with no finite sample included."""
+    synth = [noisy_stokes_i_spectrum(lam_sq_0_m2=lsq) for lsq in (0.1, 0.12, 0.14)]
+    fdf_stack = np.stack([s.fdf_arrs.fdf_dirty_complex_arr for s in synth])
+    fdf_stack = np.concatenate([fdf_stack, np.full_like(fdf_stack[:1], np.nan)])
+    params = [s.fdf_parameters for s in synth] + [synth[0].fdf_parameters]
+    per_spectrum = {
+        name: np.array([float(p[name][0]) for p in params])
+        for name in ("lam_sq_0_m2", "fdf_error_noise", "fdf_q_noise", "fdf_u_noise")
+    }
+    ref_flux = np.array([1.9, 2.0, 2.1, 2.2])
+    arrs = synth[0].stokes_i_arrs
+    shared = {
+        "phi_arr_radm2": synth[0].fdf_arrs.phi_arr_radm2,
+        "fwhm_rmsf_radm2": float(params[0]["fwhm_rmsf_radm2"][0]),
+        "freq_arr_hz": arrs.freq_arr_hz,
+        "complex_pol_arr": arrs.complex_pol_arr,
+        "lambda_sq_arr_m2": arrs.lambda_sq_arr_m2,
+        "fit_function": "log",
+    }
+
+    def noise(row: slice | int) -> TheoreticalNoise:
+        return TheoreticalNoise(
+            fdf_error_noise=per_spectrum["fdf_error_noise"][row],
+            fdf_q_noise=per_spectrum["fdf_q_noise"][row],
+            fdf_u_noise=per_spectrum["fdf_u_noise"][row],
+        )
+
+    stacked = get_fdf_parameters(
+        fdf_arr=fdf_stack,
+        lam_sq_0_m2=per_spectrum["lam_sq_0_m2"],
+        stokes_i_reference_flux=ref_flux,
+        theoretical_noise=noise(slice(None)),
+        **shared,  # type: ignore[arg-type]
+    )
+    one_by_one = pl.concat(
+        [
+            get_fdf_parameters(
+                fdf_arr=fdf_stack[row],
+                lam_sq_0_m2=float(per_spectrum["lam_sq_0_m2"][row]),
+                stokes_i_reference_flux=float(ref_flux[row]),
+                theoretical_noise=noise(row),
+                **shared,  # type: ignore[arg-type]
+            )
+            for row in range(len(fdf_stack))
+        ]
+    )
+    assert stacked.height == 4
+    assert np.isnan(stacked["peak_pi_fit"][3])
+    for name in stacked.columns:
+        if stacked[name].dtype == pl.String:
+            assert stacked[name].equals(one_by_one[name])
+        else:
+            np.testing.assert_allclose(
+                stacked[name].to_numpy(), one_by_one[name].to_numpy(), rtol=1e-12
+            )
+
+
+class Batch(NamedTuple):
+    freq_arr_hz: NDArray[np.float64]
+    complex_pol_arr: NDArray[np.complex128]
+    complex_pol_error: NDArray[np.complex128]
+    stokes_i_arr: NDArray[np.float64]
+    stokes_i_error_arr: NDArray[np.float64]
+
+
+def noisy_batch(n_spec: int = 4) -> Batch:
+    """Power-law sources with their own RM, flux and noise, one partly flagged."""
+    rng = np.random.default_rng(31)
+    freq_arr_hz = np.linspace(800e6, 1088e6, 288)
+    lsq = freq_to_lambda2(freq_arr_hz)
+    sigma = rng.uniform(1e-3, 3e-3, size=(n_spec, 1))
+    stokes_i = rng.uniform(0.1, 1.0, size=(n_spec, 1)) * (
+        freq_arr_hz / 944e6
+    ) ** rng.uniform(-1.2, -0.3, size=(n_spec, 1))
+    angle = (
+        rng.uniform(0, 3, size=(n_spec, 1)) + rng.uniform(-200, 200, (n_spec, 1)) * lsq
+    )
+    complex_pol = 0.1 * stokes_i * np.exp(2j * angle)
+    complex_pol += sigma * (
+        rng.normal(size=stokes_i.shape) + 1j * rng.normal(size=stokes_i.shape)
+    )
+    complex_pol[1, :20] = np.nan + 1j * np.nan
+    return Batch(
+        freq_arr_hz=freq_arr_hz,
+        complex_pol_arr=complex_pol,
+        complex_pol_error=np.broadcast_to(sigma * (1 + 1j), complex_pol.shape),
+        stokes_i_arr=stokes_i + sigma * rng.normal(size=stokes_i.shape),
+        stokes_i_error_arr=np.broadcast_to(sigma, stokes_i.shape),
+    )
+
+
+def assert_frames_close(batch: pl.DataFrame, one_by_one: pl.DataFrame) -> None:
+    for name in one_by_one.columns:
+        if one_by_one[name].dtype == pl.String:
+            assert batch[name].equals(one_by_one[name]), name
+        else:
+            np.testing.assert_allclose(
+                batch[name].to_numpy(),
+                one_by_one[name].to_numpy(),
+                rtol=1e-6,
+                err_msg=name,
+            )
+
+
+@pytest.mark.parametrize("with_stokes_i", [False, True])
+def test_rmsynth_batch_rows_are_the_1d_results(with_stokes_i: bool) -> None:
+    """With the reference and weighting spectral index pinned, each row and array
+    of the batch is what `run_rmsynth` gives that spectrum, flagged one included."""
+    data = noisy_batch()
+    kwargs: dict[str, Any] = {
+        "d_phi_radm2": 5.0,
+        "phi_max_radm2": 1000.0,
+        "lam_sq_0_m2": 0.1,
+        "stokes_i_weight_alpha": -0.7,
+    }
+    stokes_i: dict[str, Any] = (
+        {
+            "stokes_i_arr": data.stokes_i_arr,
+            "stokes_i_error_arr": data.stokes_i_error_arr,
+        }
+        if with_stokes_i
+        else {}
+    )
+    batch = run_rmsynth_batch(
+        data.freq_arr_hz,
+        data.complex_pol_arr,
+        data.complex_pol_error,
+        **stokes_i,
+        **kwargs,
+    )
+    one_by_one = [
+        run_rmsynth(
+            data.freq_arr_hz,
+            data.complex_pol_arr[row],
+            data.complex_pol_error[row],
+            **{name: arr[row] for name, arr in stokes_i.items()},
+            **kwargs,
+        )
+        for row in range(4)
+    ]
+    assert batch.fdf_parameters["spectrum"].to_list() == [0, 1, 2, 3]
+    assert_frames_close(
+        batch.fdf_parameters, pl.concat([r.fdf_parameters for r in one_by_one])
+    )
+    for group in ("fdf_arrs", "rmsf_arrs", "stokes_i_arrs"):
+        for name in getattr(batch, group)._fields:
+            np.testing.assert_allclose(
+                getattr(getattr(batch, group), name),
+                np.stack([getattr(getattr(r, group), name) for r in one_by_one]),
+                rtol=1e-6,
+                atol=1e-12,
+                err_msg=f"{group}.{name}",
+            )
+    terms = pl.concat([r.stokes_i_terms for r in one_by_one])
+    assert batch.stokes_i_terms.height == terms.height == (12 if with_stokes_i else 0)
+    assert_frames_close(batch.stokes_i_terms.drop("spectrum"), terms)
+
+
+def test_rmsynth_batch_names_its_spectra() -> None:
+    data = noisy_batch(n_spec=2)
+    batch = run_rmsynth_batch(
+        data.freq_arr_hz,
+        data.complex_pol_arr,
+        data.complex_pol_error,
+        stokes_i_arr=data.stokes_i_arr,
+        stokes_i_error_arr=data.stokes_i_error_arr,
+        spectrum_ids=["src_a", "src_b"],
+    )
+    assert batch.fdf_parameters["spectrum"].to_list() == ["src_a", "src_b"]
+    assert set(batch.stokes_i_terms["spectrum"]) == {"src_a", "src_b"}
+    with pytest.raises(ValueError, match="spectrum_ids"):
+        run_rmsynth_batch(
+            data.freq_arr_hz,
+            data.complex_pol_arr,
+            data.complex_pol_error,
+            spectrum_ids=["only_one"],
+        )
+
+
+@pytest.mark.parametrize(
+    ("with_stokes_i", "multiscale"), [(False, False), (True, False), (True, True)]
+)
+def test_rmclean_batch_rows_are_the_1d_results(
+    with_stokes_i: bool, multiscale: bool
+) -> None:
+    """Each row and array of the batch clean is what `run_rmclean_from_synth`
+    gives that spectrum's 1D synthesis, flagged one included."""
+    data = noisy_batch()
+    kwargs: dict[str, Any] = {
+        "d_phi_radm2": 5.0,
+        "phi_max_radm2": 1000.0,
+        "lam_sq_0_m2": 0.1,
+        "stokes_i_weight_alpha": -0.7,
+    }
+    stokes_i: dict[str, Any] = (
+        {
+            "stokes_i_arr": data.stokes_i_arr,
+            "stokes_i_error_arr": data.stokes_i_error_arr,
+        }
+        if with_stokes_i
+        else {}
+    )
+    batch = run_rmclean_from_synth_batch(
+        run_rmsynth_batch(
+            data.freq_arr_hz,
+            data.complex_pol_arr,
+            data.complex_pol_error,
+            **stokes_i,
+            **kwargs,
+        ),
+        auto_mask=5,
+        multiscale=multiscale,
+    )
+    one_by_one = [
+        run_rmclean_from_synth(
+            run_rmsynth(
+                data.freq_arr_hz,
+                data.complex_pol_arr[row],
+                data.complex_pol_error[row],
+                **{name: arr[row] for name, arr in stokes_i.items()},
+                **kwargs,
+            ),
+            auto_mask=5,
+            multiscale=multiscale,
+        )
+        for row in range(4)
+    ]
+    assert batch.fdf_parameters["spectrum"].to_list() == [0, 1, 2, 3]
+    assert batch.clean_parameters["spectrum"].to_list() == [0, 1, 2, 3]
+    assert_frames_close(
+        batch.fdf_parameters, pl.concat([r.fdf_parameters for r in one_by_one])
+    )
+    assert_frames_close(
+        batch.clean_parameters, pl.concat([r.clean_parameters for r in one_by_one])
+    )
+    assert (batch.clean_parameters["n_iter"] > 0).all()
+    for name in batch.fdf_arrs._fields:
+        np.testing.assert_allclose(
+            getattr(batch.fdf_arrs, name),
+            np.stack([getattr(r.fdf_arrs, name) for r in one_by_one]),
+            rtol=1e-6,
+            atol=1e-9,
+            err_msg=name,
+        )
+
+
+def test_sigma_add_skips_channels_synthesis_drops() -> None:
+    """A channel with only Q flagged is dropped by synthesis, so sigma_add drops
+    its U as well, in 1D and in a batch."""
+    data = noisy_batch()
+    q_only = data.complex_pol_arr.copy()
+    q_only.real[2, :30] = np.nan
+    both = data.complex_pol_arr.copy()
+    both[2, :30] = complex(np.nan, np.nan)
+    columns = sigma_add_schema.names()
+
+    def one(pol: NDArray[np.complex128]) -> pl.DataFrame:
+        return run_rmsynth(
+            data.freq_arr_hz, pol[2], data.complex_pol_error[2]
+        ).fdf_parameters.select(columns)
+
+    def batch(pol: NDArray[np.complex128]) -> pl.DataFrame:
+        return run_rmsynth_batch(
+            data.freq_arr_hz, pol, data.complex_pol_error
+        ).fdf_parameters.select(columns)
+
+    assert one(q_only).equals(one(both))
+    assert batch(q_only).equals(batch(both))

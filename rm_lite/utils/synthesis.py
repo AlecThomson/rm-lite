@@ -31,6 +31,7 @@ from rm_lite.utils.arrays import (
     broadcast_over_channels,
     complex_dtype,
     float_if_scalar,
+    interp_rows,
     nd_to_two_d,
     real_dtype,
     two_d_to_nd,
@@ -2432,8 +2433,8 @@ def get_fdf_parameters(
     freq_arr_hz: NDArray[np.float64],
     complex_pol_arr: NDArray[np.complexfloating],
     lambda_sq_arr_m2: NDArray[np.float64],
-    lam_sq_0_m2: float,
-    stokes_i_reference_flux: float,
+    lam_sq_0_m2: float | NDArray[np.float64],
+    stokes_i_reference_flux: float | NDArray[np.float64],
     theoretical_noise: TheoreticalNoise,
     fit_function: Literal["log", "linear"],
     bias_correction_snr: float = 5.0,
@@ -2450,70 +2451,83 @@ def get_fdf_parameters(
     `mom0_debias` removes the noise's own contribution. `pi_lam_sq_0` sums the
     complex FDF rather than its amplitude, giving the polarised intensity at
     `lam_sq_0_m2`.
+
+    One row per spectrum: `fdf_arr` is one FDF or a stack of them, shape
+    (n_spec, n_phi), and `lam_sq_0_m2`, `stokes_i_reference_flux` and the
+    noise are one value or one per spectrum.
     """
-
-    abs_fdf_arr = np.abs(fdf_arr)
-
-    if (~np.isfinite(fdf_arr)).all():
-        # I hate this, but can happen with bad data
-        peak_pi_index = None
-    else:
-        peak_pi_index = int(np.nanargmax(abs_fdf_arr))
+    fdf_2d = np.atleast_2d(fdf_arr)
+    n_spec, n_phi = fdf_2d.shape
+    rows = np.arange(n_spec)
+    abs_fdf_arr = np.abs(fdf_2d)
+    finite = np.isfinite(fdf_2d)
+    # A spectrum with no finite sample has no peak. I hate this, but can happen
+    # with bad data
+    has_peak = cast("NDArray[np.bool_]", finite.any(axis=-1))
+    peak_pi_index = np.argmax(np.where(finite, abs_fdf_arr, -np.inf), axis=-1)
 
     # Measure the noise away from the peak, more than 2 RMSF widths from it,
     # as RM-Tools does. With too little spectrum left, use all of it.
     d_phi = phi_arr_radm2[1] - phi_arr_radm2[0]
-    mask = np.ones_like(phi_arr_radm2, dtype=bool)
-    if peak_pi_index is not None:
-        half_width_pix = int(np.ceil(2 * fwhm_rmsf_radm2 / d_phi))
-        mask[
-            max(0, peak_pi_index - half_width_pix) : peak_pi_index + half_width_pix
-        ] = False
-    if mask.mean() < 0.3:
-        mask[:] = True
+    half_width_pix = int(np.ceil(2 * fwhm_rmsf_radm2 / d_phi))
+    sample = np.arange(n_phi)
+    mask = ~(
+        has_peak[:, None]
+        & (sample >= peak_pi_index[:, None] - half_width_pix)
+        & (sample < peak_pi_index[:, None] + half_width_pix)
+    )
+    mask[mask.mean(axis=-1) < 0.3] = True
 
     # ignore mean of empty slice warning
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
-        fdf_error_mad = float(
-            mad_std(np.concatenate([fdf_arr[mask].real, fdf_arr[mask].imag]))
+        away = np.concatenate(
+            [
+                np.where(mask, fdf_2d.real, np.nan),
+                np.where(mask, fdf_2d.imag, np.nan),
+            ],
+            axis=-1,
+        )
+        fdf_error_mad = np.where(
+            (mask & ~finite).any(axis=-1),
+            np.nan,
+            mad_std(away, axis=-1, ignore_nan=True),
         )
 
     good_chan_idx = np.isfinite(freq_arr_hz)
     n_good_chan = good_chan_idx.sum()
 
-    if peak_pi_index is None or not (
-        peak_pi_index > 0 and peak_pi_index < len(abs_fdf_arr) - 1
-    ):
+    interior = has_peak & (peak_pi_index > 0) & (peak_pi_index < n_phi - 1)
+    if not interior.all():
         msg = "Peak index is not within the FDF array. Not fitting."
         logger.critical(msg)
-        peak_pi_fit = np.nan
-        peak_rm_fit = np.nan
-        peak_pi_fit_snr = np.nan
-    else:
-        peak = fit_sampled_peak(*fdf_arr[peak_pi_index - 1 : peak_pi_index + 2])
-        peak_pi_fit = float(peak.amplitude)
-        peak_rm_fit = float(phi_arr_radm2[peak_pi_index] + peak.offset * d_phi)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=RuntimeWarning)
-            # numpy division, so zero noise (all-zero errors) gives inf, not an error
-            peak_pi_fit_snr = float(
-                np.divide(peak_pi_fit, theoretical_noise.fdf_error_noise)
-            )
+    peak = fit_sampled_peak(
+        fdf_2d[rows, np.maximum(peak_pi_index - 1, 0)],
+        fdf_2d[rows, peak_pi_index],
+        fdf_2d[rows, np.minimum(peak_pi_index + 1, n_phi - 1)],
+    )
+    peak_pi_fit = np.where(interior, peak.amplitude, np.nan)
+    peak_rm_fit = np.where(
+        interior, phi_arr_radm2[peak_pi_index] + peak.offset * d_phi, np.nan
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        # numpy division, so zero noise (all-zero errors) gives inf, not an error
+        peak_pi_fit_snr = np.divide(peak_pi_fit, theoretical_noise.fdf_error_noise)
 
     # In rare cases, a parabola can be fitted to the edge of the spectrum,
     # producing a unreasonably large RM and polarized intensity.
     # In these cases, everything should get NaN'd out.
-    if np.abs(peak_rm_fit) > np.max(np.abs(phi_arr_radm2)):
-        peak_rm_fit = np.nan
-        peak_pi_fit = np.nan
+    beyond = np.abs(peak_rm_fit) > np.max(np.abs(phi_arr_radm2))
+    peak_rm_fit = np.where(beyond, np.nan, peak_rm_fit)
+    peak_pi_fit = np.where(beyond, np.nan, peak_pi_fit)
 
     # Q and U at the fitted peak, for the polarisation angle
     peak_pi_fit_index = np.interp(
         peak_rm_fit, phi_arr_radm2, np.arange(phi_arr_radm2.shape[-1], dtype="f4")
     )
-    peak_u_fit = np.interp(peak_rm_fit, phi_arr_radm2, fdf_arr.imag)
-    peak_q_fit = np.interp(peak_rm_fit, phi_arr_radm2, fdf_arr.real)
+    peak_u_fit = interp_rows(peak_rm_fit, phi_arr_radm2, fdf_2d.imag)
+    peak_q_fit = interp_rows(peak_rm_fit, phi_arr_radm2, fdf_2d.real)
     # Angles, debiasing and errors are the same for one sightline as for a whole
     # cube, so they come from the shared `calc_peak_stats`.
     peak_stats = calc_peak_stats(
@@ -2526,11 +2540,12 @@ def get_fdf_parameters(
         lambda_sq_arr_m2=lambda_sq_arr_m2,
         bias_correction_snr=bias_correction_snr,
     )
-    peak_pi_fit_debias = float(peak_stats.peak_pi_debias)
+    peak_pi_fit_debias = peak_stats.peak_pi_debias
 
     moment_threshold = moment_threshold_snr * theoretical_noise.fdf_error_noise
+    # Faraday depth leading, as in a cube, so per-spectrum values broadcast
     moments = calc_faraday_moments(
-        complex_fdf_arr=fdf_arr,
+        complex_fdf_arr=fdf_2d.T,
         phi_arr_radm2=phi_arr_radm2,
         fwhm_rmsf_radm2=fwhm_rmsf_radm2,
         fdf_units="per_rmsf",
@@ -2538,56 +2553,69 @@ def get_fdf_parameters(
         threshold=moment_threshold,
     )
 
-    return frame_with_schema(
-        fdf_params_schema,
-        complex_pol_arr.dtype,
-        {
-            "fdf_error_mad": fdf_error_mad,
-            "peak_pi_fit": peak_pi_fit,
-            "peak_pi_error": float(peak_stats.peak_pi_error),
-            "peak_pi_fit_debias": peak_pi_fit_debias,
-            "peak_pi_fit_snr": peak_pi_fit_snr,
-            "peak_pi_fit_index": int(peak_pi_fit_index)
-            if np.isfinite(peak_pi_fit_index)
-            else -1,
-            "peak_rm_fit": peak_rm_fit,
-            "peak_rm_fit_error": float(peak_stats.peak_rm_error_radm2),
-            "peak_q_fit": peak_q_fit,
-            "peak_u_fit": peak_u_fit,
-            "peak_pa_fit_deg": float(peak_stats.peak_pa_deg),
-            "peak_pa_fit_deg_error": float(peak_stats.peak_pa_error_deg),
-            "peak_pa0_fit_deg": float(peak_stats.peak_pa0_deg),
-            "peak_pa0_fit_deg_error": float(peak_stats.peak_pa0_error_deg),
-            "fit_function": fit_function,
-            "lam_sq_0_m2": lam_sq_0_m2,
-            "ref_freq_hz": lambda2_to_freq(lam_sq_0_m2),
-            "fwhm_rmsf_radm2": fwhm_rmsf_radm2,
-            "phi_max_scale_radm2": float(np.pi / np.nanmin(lambda_sq_arr_m2)),
-            "fdf_error_noise": theoretical_noise.fdf_error_noise,
-            "fdf_q_noise": theoretical_noise.fdf_q_noise,
-            "fdf_u_noise": theoretical_noise.fdf_u_noise,
-            "min_freq_hz": freq_arr_hz[good_chan_idx].min(),
-            "max_freq_hz": freq_arr_hz[good_chan_idx].max(),
-            "n_channels": int(n_good_chan),
-            "median_d_freq_hz": np.nanmedian(np.diff(freq_arr_hz[good_chan_idx])),
-            "frac_pol": peak_pi_fit_debias / stokes_i_reference_flux,
-            "frac_pol_error": theoretical_noise.fdf_error_noise
-            / stokes_i_reference_flux,
-            "mom0": float(moments.mom0),
-            "mom0_debias": float(moments.mom0_debias),
-            "mom0_error": float(moments.mom0_error),
-            "mom1_radm2": float(moments.mom1),
-            "mom1_error_radm2": float(moments.mom1_error),
-            "mom2_radm2": float(moments.mom2),
-            "mom2_error_radm2": float(moments.mom2_error),
-            "pi_lam_sq_0": float(moments.pi_lam_sq_0),
-            "pi_lam_sq_0_debias": float(moments.pi_lam_sq_0_debias),
-            "pi_lam_sq_0_error": float(moments.pi_lam_sq_0_error),
-            "pa_lam_sq_0_deg": float(moments.pa_lam_sq_0),
-            "pa_lam_sq_0_error_deg": float(moments.pa_lam_sq_0_error),
-            "moment_threshold_snr": moment_threshold_snr,
-        },
-    )
+    with np.errstate(divide="ignore", invalid="ignore"):
+        frac_pol = peak_pi_fit_debias / stokes_i_reference_flux
+        frac_pol_error = np.divide(
+            theoretical_noise.fdf_error_noise, stokes_i_reference_flux
+        )
+
+    columns = {
+        "fdf_error_mad": fdf_error_mad,
+        "peak_pi_fit": peak_pi_fit,
+        "peak_pi_error": peak_stats.peak_pi_error,
+        "peak_pi_fit_debias": peak_pi_fit_debias,
+        "peak_pi_fit_snr": peak_pi_fit_snr,
+        "peak_pi_fit_index": np.where(
+            np.isfinite(peak_pi_fit_index), np.nan_to_num(peak_pi_fit_index), -1
+        ).astype(np.int64),
+        "peak_rm_fit": peak_rm_fit,
+        "peak_rm_fit_error": peak_stats.peak_rm_error_radm2,
+        "peak_q_fit": peak_q_fit,
+        "peak_u_fit": peak_u_fit,
+        "peak_pa_fit_deg": peak_stats.peak_pa_deg,
+        "peak_pa_fit_deg_error": peak_stats.peak_pa_error_deg,
+        "peak_pa0_fit_deg": peak_stats.peak_pa0_deg,
+        "peak_pa0_fit_deg_error": peak_stats.peak_pa0_error_deg,
+        "fit_function": np.array([fit_function]),
+        "lam_sq_0_m2": lam_sq_0_m2,
+        "ref_freq_hz": lambda2_to_freq(np.asarray(lam_sq_0_m2)),
+        "fwhm_rmsf_radm2": fwhm_rmsf_radm2,
+        "phi_max_scale_radm2": np.pi / np.nanmin(lambda_sq_arr_m2),
+        "fdf_error_noise": theoretical_noise.fdf_error_noise,
+        "fdf_q_noise": theoretical_noise.fdf_q_noise,
+        "fdf_u_noise": theoretical_noise.fdf_u_noise,
+        "min_freq_hz": freq_arr_hz[good_chan_idx].min(),
+        "max_freq_hz": freq_arr_hz[good_chan_idx].max(),
+        "n_channels": n_good_chan,
+        "median_d_freq_hz": np.nanmedian(np.diff(freq_arr_hz[good_chan_idx])),
+        "frac_pol": frac_pol,
+        "frac_pol_error": frac_pol_error,
+        "mom0": moments.mom0,
+        "mom0_debias": moments.mom0_debias,
+        "mom0_error": moments.mom0_error,
+        "mom1_radm2": moments.mom1,
+        "mom1_error_radm2": moments.mom1_error,
+        "mom2_radm2": moments.mom2,
+        "mom2_error_radm2": moments.mom2_error,
+        "pi_lam_sq_0": moments.pi_lam_sq_0,
+        "pi_lam_sq_0_debias": moments.pi_lam_sq_0_debias,
+        "pi_lam_sq_0_error": moments.pi_lam_sq_0_error,
+        "pa_lam_sq_0_deg": moments.pa_lam_sq_0,
+        "pa_lam_sq_0_error_deg": moments.pa_lam_sq_0_error,
+        "moment_threshold_snr": moment_threshold_snr,
+    }
+    per_spectrum = {
+        name: np.broadcast_to(np.asarray(value), (n_spec,))
+        for name, value in columns.items()
+    }
+    if np.ndim(fdf_arr) == 1:
+        # One spectrum builds several times faster from a row of scalars
+        return frame_with_schema(
+            fdf_params_schema,
+            complex_pol_arr.dtype,
+            {name: value[0].item() for name, value in per_spectrum.items()},
+        )
+    return frame_with_schema(fdf_params_schema, complex_pol_arr.dtype, per_spectrum)
 
 
 def cdf_percentile(
