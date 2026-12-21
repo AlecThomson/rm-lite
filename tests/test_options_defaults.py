@@ -53,7 +53,12 @@ def param_defaults(func: Any) -> dict[str, Any]:
         pytest.param(
             run_rmsynth,
             StokesIFitOptions,
-            {"fit_order": "fit_order", "fit_function": "fit_function"},
+            {
+                "fit_order": "fit_order",
+                "fit_function": "fit_function",
+                "model_error": "model_error",
+                "n_error_samples": "n_error_samples",
+            },
             id="run_rmsynth-StokesIFitOptions",
         ),
         pytest.param(
@@ -76,7 +81,7 @@ def param_defaults(func: Any) -> dict[str, Any]:
                 "fit_order": "fit_order",
                 "fit_function": "fit_function",
                 "stokes_i_snr_cut": "snr_cut",
-                "compute_model_error": "compute_model_error",
+                "model_error": "model_error",
                 "n_error_samples": "n_error_samples",
             },
             id="rmsynth_3d-StokesIFitOptions",

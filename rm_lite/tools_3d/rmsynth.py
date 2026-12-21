@@ -26,6 +26,7 @@ from rm_lite.utils.arrays import (
     zero_nonfinite,
 )
 from rm_lite.utils.fitting import (
+    ModelErrorType,
     RobustLoss,
     StokesIFitOptions,
     alpha_from_model_block,
@@ -108,7 +109,7 @@ class RMSynth3DResults(NamedTuple):
     Stokes I cube or model was supplied to `rmsynth_3d`."""
     stokes_i_model_error_cube: da.Array | None = None
     """Per-pixel Stokes I model 1-sigma error cube, shape (n_freq, ny, nx). None
-    unless `compute_model_error=True` (computed in the same per-pixel fit pass)."""
+    unless `model_error` is set (computed in the same per-pixel fit pass)."""
     stokes_i_ref_flux_map: da.Array | None = None
     """Stokes I model at the reference frequency (`lambda2_to_freq(lam_sq_0_m2)`),
     shape (ny, nx). This is the factor the fractional FDF was multiplied by to
@@ -121,11 +122,10 @@ class RMSynth3DResults(NamedTuple):
     fitted (below the SNR cut). None unless a Stokes I cube or model was
     supplied."""
     stokes_i_alpha_error_map: da.Array | None = None
-    """Per-pixel 1-sigma (16th/84th-percentile) uncertainty on
-    `stokes_i_alpha_map`, shape (ny, nx), from the same Monte-Carlo over the fit
-    covariance as `stokes_i_model_error_cube`. None unless `compute_model_error=True`
-    and a Stokes I cube was fitted (a supplied model has no covariance, so no
-    alpha error). NaN where a pixel was not fitted."""
+    """Per-pixel 1-sigma uncertainty on `stokes_i_alpha_map`, shape (ny, nx),
+    propagated from the fit covariance as `stokes_i_model_error_cube` is. None
+    unless `model_error` is set and a Stokes I cube was fitted (a supplied model
+    has no covariance, so no alpha error). NaN where a pixel was not fitted."""
     stokes_i_model_order_map: da.Array | None = None
     """Per-pixel fitted polynomial order of the Stokes I model (`len(popt) - 1`),
     shape (ny, nx). With a negative `fit_order` this is the AIC-chosen order per
@@ -144,7 +144,7 @@ class RMSynth3DResults(NamedTuple):
     stokes_i_coeff_error_cube: da.Array | None = None
     """1-sigma marginal error on each term, `sqrt(diag(pcov))`, shaped like
     `stokes_i_coeff_cube`. Marginal, so it ignores the correlations between
-    terms, which are strong; use `compute_model_error` to propagate the model
+    terms, which are strong; use `model_error` to propagate the model
     itself. None on the same terms as `stokes_i_coeff_cube`."""
     stokes_i_coeff_names: tuple[str, ...] | None = None
     """Name of each plane of `stokes_i_coeff_cube`: ("flux", "alpha", "beta", ...)
@@ -725,7 +725,7 @@ def rmsynth_3d(
     stokes_i_f_scale: float = 3.0,
     stokes_i_weighting: StokesIWeighting | None = "global",
     stokes_i_weight_alpha: float | Literal["auto"] = "auto",
-    compute_model_error: bool = False,
+    model_error: ModelErrorType | None = None,
     n_error_samples: int = 1000,
     per_pixel_rmsf: bool = False,
     do_fit_rmsf: bool = False,
@@ -802,11 +802,13 @@ def rmsynth_3d(
             field-wide power law, or "auto" to fit it to the Stokes I (or model)
             averaged over the field. Pin it to share one RMSF between fields.
             Defaults to "auto".
-        compute_model_error (bool, optional): Also compute a per-pixel model error
-            cube via Monte-Carlo over the fit covariance, in the same fit pass.
-            Logs a warning about the compute coupling when enabled. Defaults to False.
+        model_error ("monte_carlo" | "linear" | None, optional): Also compute a
+            per-pixel model error cube and alpha error map from the fit
+            covariance, in the same fit pass. "monte_carlo" draws
+            `n_error_samples` parameter sets, "linear" uses the model's Jacobian.
+            Logs a warning about the compute coupling when set. Defaults to None.
         n_error_samples (int, optional): Monte-Carlo samples per pixel for
-            `compute_model_error`. Defaults to 1000.
+            `model_error="monte_carlo"`. Defaults to 1000.
         per_pixel_rmsf (bool, optional): Also return the per-pixel RMSF cube
             (`rmsf_cube`) alongside the shared `rmsf_arr`. Only worth it when
             pixels within the cube have different channels flagged and the
@@ -863,7 +865,7 @@ def rmsynth_3d(
         model_floor_sigma=stokes_i_model_floor_sigma,
         robust_loss=stokes_i_robust_loss,
         f_scale=stokes_i_f_scale,
-        compute_model_error=compute_model_error,
+        model_error=model_error,
         n_error_samples=n_error_samples,
     )
 
@@ -980,12 +982,12 @@ def rmsynth_3d(
         stokes_i = cast(da.Array, stokes_i.rechunk(stokes_q.chunks))
         if stokes_i_error is None and estimate_stokes_i_noise:
             stokes_i_error = estimate_single_stokes_channel_noise(stokes_i)
-        if compute_model_error:
+        if model_error is not None:
             logger.warning(
-                "compute_model_error=True: the model-error cube shares one dask "
+                f"model_error={model_error!r}: the model-error cube shares one dask "
                 "task with the model cube, so computing the FDF also runs the "
-                "Monte-Carlo error sampling. Compute the error cube together with "
-                "the model/FDF in one pass to avoid recomputing the fit."
+                "error propagation. Compute the error cube together with the "
+                "model/FDF in one pass to avoid recomputing the fit."
             )
         fit_cubes = fit_stokes_cube(
             stokes_i=stokes_i,
@@ -1340,7 +1342,7 @@ def rmsynth_3d_from_fits(
     stokes_i_f_scale: float = 3.0,
     stokes_i_weighting: StokesIWeighting | None = "global",
     stokes_i_weight_alpha: float | Literal["auto"] = "auto",
-    compute_model_error: bool = False,
+    model_error: ModelErrorType | None = None,
     n_error_samples: int = 1000,
     per_pixel_rmsf: bool = False,
     do_fit_rmsf: bool = False,
@@ -1395,7 +1397,8 @@ def rmsynth_3d_from_fits(
         stokes_i_f_scale (float, optional): See `rmsynth_3d`. Defaults to 3.0.
         stokes_i_weighting ("global", "per_pixel", None, optional): See `rmsynth_3d`. Defaults to "global".
         stokes_i_weight_alpha (float | "auto", optional): See `rmsynth_3d`. Defaults to "auto".
-        compute_model_error (bool, optional): See `rmsynth_3d`. Defaults to False.
+        model_error ("monte_carlo" | "linear" | None, optional): See `rmsynth_3d`.
+            Defaults to None.
         n_error_samples (int, optional): See `rmsynth_3d`. Defaults to 1000.
         per_pixel_rmsf (bool, optional): See `rmsynth_3d`. Defaults to False.
         do_fit_rmsf (bool, optional): See `rmsynth_3d`. Defaults to False.
@@ -1529,7 +1532,7 @@ def rmsynth_3d_from_fits(
         stokes_i_f_scale=stokes_i_f_scale,
         stokes_i_weighting=stokes_i_weighting,
         stokes_i_weight_alpha=stokes_i_weight_alpha,
-        compute_model_error=compute_model_error,
+        model_error=model_error,
         n_error_samples=n_error_samples,
         per_pixel_rmsf=per_pixel_rmsf,
         do_fit_rmsf=do_fit_rmsf,

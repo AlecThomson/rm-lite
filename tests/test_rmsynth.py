@@ -11,8 +11,9 @@ import polars as pl
 import pytest
 from numpy.typing import NDArray
 from rm_lite.tools_1d.rmclean import run_rmclean_from_synth
-from rm_lite.tools_1d.rmsynth import run_rmsynth
+from rm_lite.tools_1d.rmsynth import RMSynth1DResults, run_rmsynth
 from rm_lite.utils import clean as clean_mod
+from rm_lite.utils.arrays import column_array
 from rm_lite.utils.fitting import power_law
 from rm_lite.utils.logging import logger
 from rm_lite.utils.synthesis import (
@@ -453,7 +454,7 @@ def test_stokes_i_terms_describe_the_fitted_model():
         freq_arr_hz / term_ref_freq, *terms["term_value"].to_numpy()
     )
     np.testing.assert_allclose(
-        rebuilt, results.stokes_i_arrs["stokes_i_model_arr"].to_numpy(), rtol=1e-3
+        rebuilt, results.stokes_i_arrs["stokes_i_model_arr"].to_numpy(), rtol=1e-12
     )
 
 
@@ -560,3 +561,88 @@ def test_run_rmsynth_fits_small_rotation_measures(rm_radm2: float) -> None:
     params = result.fdf_parameters
     assert params["peak_rm_fit"][0] == pytest.approx(rm_radm2, abs=0.01)
     assert params["peak_pa_fit_deg"][0] == pytest.approx(30.0, abs=0.1)
+
+
+def noisy_stokes_i_spectrum(**kwargs: object) -> RMSynth1DResults:
+    """`run_rmsynth` on a noisy power-law source, fitted with `kwargs`."""
+    rng = np.random.default_rng(7)
+    freq_arr_hz = (np.arange(744, 1032, 1) * 1e6).astype(np.float64)
+    lsq = freq_to_lambda2(freq_arr_hz)
+    stokes_i = 2.0 * (freq_arr_hz / 888e6) ** -0.8
+    complex_pol = 0.3 * stokes_i * np.exp(2j * (60.0 * lsq + 0.3))
+    noise = 0.02
+    return run_rmsynth(
+        freq_arr_hz=freq_arr_hz,
+        complex_pol_arr=complex_pol
+        + rng.normal(0, noise, freq_arr_hz.size)
+        + 1j * rng.normal(0, noise, freq_arr_hz.size),
+        complex_pol_error=np.full(freq_arr_hz.size, noise + 1j * noise),
+        stokes_i_arr=stokes_i + rng.normal(0, noise, freq_arr_hz.size),
+        stokes_i_error_arr=np.full(freq_arr_hz.size, noise),
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def test_run_rmsynth_is_deterministic():
+    """The model is the best fit, so two unseeded runs give the same answer."""
+    first = noisy_stokes_i_spectrum()
+    second = noisy_stokes_i_spectrum()
+    assert first.fdf_parameters.equals(second.fdf_parameters)
+    for column in first.stokes_i_arrs.columns:
+        np.testing.assert_array_equal(
+            column_array(first.stokes_i_arrs[column]),
+            column_array(second.stokes_i_arrs[column]),
+        )
+
+
+def test_without_model_error_the_errors_are_the_data_errors():
+    """No model error: Q/U errors are the data errors over the model, and the
+    reported model error is NaN."""
+    arrs = noisy_stokes_i_spectrum().stokes_i_arrs
+    assert np.isnan(arrs["stokes_i_model_error"].to_numpy()).all()
+    model = arrs["stokes_i_model_arr"].to_numpy()
+    np.testing.assert_allclose(
+        column_array(arrs["complex_pol_error"]), (0.02 + 0.02j) / model, rtol=1e-12
+    )
+
+
+def test_model_error_methods_agree():
+    """Linear propagation and the Monte-Carlo give the same 1-sigma model error,
+    and both widen the fractional Q/U errors."""
+    without = noisy_stokes_i_spectrum().stokes_i_arrs
+    linear = noisy_stokes_i_spectrum(model_error="linear").stokes_i_arrs
+    monte_carlo = noisy_stokes_i_spectrum(
+        model_error="monte_carlo", n_error_samples=4000
+    ).stokes_i_arrs
+
+    linear_error = linear["stokes_i_model_error"].to_numpy()
+    assert np.isfinite(linear_error).all()
+    assert (linear_error > 0).all()
+    np.testing.assert_allclose(
+        monte_carlo["stokes_i_model_error"].to_numpy(), linear_error, rtol=0.1
+    )
+    # The model itself is the best fit whichever error is asked for.
+    np.testing.assert_array_equal(
+        linear["stokes_i_model_arr"].to_numpy(),
+        without["stokes_i_model_arr"].to_numpy(),
+    )
+    for arrs in (linear, monte_carlo):
+        assert (
+            np.abs(column_array(arrs["complex_pol_error"]).real)
+            > np.abs(column_array(without["complex_pol_error"]).real)
+        ).all()
+
+
+def test_sigma_add_can_be_skipped():
+    """compute_sigma_add=False leaves sigma_add NaN, everything else as it was,
+    and RM-CLEAN carries the NaN over."""
+    columns = ["sigma_add", "sigma_add_minus", "sigma_add_plus"]
+    measured = noisy_stokes_i_spectrum()
+    skipped = noisy_stokes_i_spectrum(compute_sigma_add=False)
+
+    assert np.isnan(skipped.fdf_parameters.select(columns).to_numpy()).all()
+    assert skipped.fdf_parameters.drop(columns).equals(
+        measured.fdf_parameters.drop(columns)
+    )
+    clean = run_rmclean_from_synth(skipped)
+    assert np.isnan(clean.fdf_parameters.select(columns).to_numpy()).all()

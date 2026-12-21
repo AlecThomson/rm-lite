@@ -48,7 +48,7 @@ from rm_lite.utils.fitting import (
     gaussian_integrand,
     model_is_usable,
     model_noise_floor,
-    sample_model_error,
+    stokes_i_model_error,
 )
 from rm_lite.utils.logging import logger
 from rm_lite.utils.spectra import faraday_simple_spectrum
@@ -1206,25 +1206,32 @@ def create_fractional_spectra(
             fit_options.fit_function,
         )
 
-    stokes_i_model_arr, stokes_i_model_error = sample_model_error(
-        fit_result, stokes_data.freq_arr_hz / ref_freq_hz, fit_options.n_error_samples
-    )
     # The fit runs in double precision; taking the model back down to the data's
     # keeps dividing by it from promoting the fractional spectra.
     model_dtype = real_dtype(stokes_data.complex_pol_arr.dtype)
-    stokes_i_model_arr = stokes_i_model_arr.astype(model_dtype)
-    stokes_i_model_error = stokes_i_model_error.astype(model_dtype)
+    model_arr = fit_result.stokes_i_model_func(
+        stokes_data.freq_arr_hz / ref_freq_hz, *np.asarray(fit_result.popt)
+    ).astype(model_dtype)
+    # Without a model error the Q/U errors carry the data error alone, as in 3D,
+    # and the reported model error is NaN: not computed.
+    model_error_arr = np.full_like(model_arr, np.nan)
+    division_error_arr = np.zeros_like(model_arr)
+    if fit_options.model_error is not None:
+        model_error_arr = stokes_i_model_error(
+            fit_result, stokes_data.freq_arr_hz, ref_freq_hz, fit_options
+        ).astype(model_dtype)
+        division_error_arr = model_error_arr
     stokes_q_frac_arr, stokes_q_frac_error_arr = _fractional_with_error(
         stokes_data.complex_pol_arr.real,
         stokes_data.complex_pol_error.real,
-        stokes_i_model_arr,
-        stokes_i_model_error,
+        model_arr,
+        division_error_arr,
     )
     stokes_u_frac_arr, stokes_u_frac_error_arr = _fractional_with_error(
         stokes_data.complex_pol_arr.imag,
         stokes_data.complex_pol_error.imag,
-        stokes_i_model_arr,
-        stokes_i_model_error,
+        model_arr,
+        division_error_arr,
     )
 
     assert len(stokes_data.stokes_i_arr) == len(stokes_q_frac_arr)
@@ -1238,8 +1245,8 @@ def create_fractional_spectra(
     fractional_stokes_data = stokes_data._replace(
         complex_pol_arr=complex_pol_arr,
         complex_pol_error=complex_pol_error,
-        stokes_i_model_arr=stokes_i_model_arr,
-        stokes_i_model_error=stokes_i_model_error,
+        stokes_i_model_arr=model_arr,
+        stokes_i_model_error=model_error_arr,
     )
 
     return FractionalSpectra(

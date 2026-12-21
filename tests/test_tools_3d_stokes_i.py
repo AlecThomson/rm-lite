@@ -11,6 +11,7 @@ from numpy.typing import NDArray
 from rm_lite.tools_1d.rmsynth import run_rmsynth
 from rm_lite.tools_3d.rmsynth import RMSynth3DResults, rmsynth_3d
 from rm_lite.utils.fitting import (
+    ModelErrorType,
     StokesIFitOptions,
     best_aic_func,
     coefficient_errors,
@@ -321,8 +322,11 @@ def test_estimate_stokes_i_noise_runs(chunked: Callable[..., da.Array]):
     assert (noise > 0).all()
 
 
-def test_stokes_i_model_error_cube_opt_in(chunked: Callable[..., da.Array]):
-    """compute_model_error yields a finite error cube and alpha map, off by default."""
+@pytest.mark.parametrize("model_error", ["monte_carlo", "linear"])
+def test_stokes_i_model_error_cube_opt_in(
+    chunked: Callable[..., da.Array], model_error: ModelErrorType
+):
+    """model_error yields a finite error cube and alpha map, off by default."""
     cube = make_stokes_i_cube(alpha=-1.0)
     i_err = np.full_like(cube.stokes_i, 1e-3)
 
@@ -344,7 +348,7 @@ def test_stokes_i_model_error_cube_opt_in(chunked: Callable[..., da.Array]):
         cube.freq_arr_hz,
         stokes_i=chunked(cube.stokes_i),
         stokes_i_error=chunked(i_err),
-        compute_model_error=True,
+        model_error=model_error,
         n_error_samples=200,
         d_phi_radm2=D_PHI_RADM2,
         weight_type="uniform",
@@ -753,8 +757,11 @@ def test_stokes_i_error_numpy_3d_cube(chunked: Callable[..., da.Array]):
     assert np.isfinite(require(result.stokes_i_model_cube).compute()).all()
 
 
-def test_stokes_i_model_error_fit_order_zero(chunked: Callable[..., da.Array]):
-    """compute_model_error at fit_order=0 yields a finite error cube."""
+@pytest.mark.parametrize("model_error", ["monte_carlo", "linear"])
+def test_stokes_i_model_error_fit_order_zero(
+    chunked: Callable[..., da.Array], model_error: ModelErrorType
+):
+    """model_error at fit_order=0 yields a finite error cube."""
     cube = make_stokes_i_cube(alpha=-1.0)
     i_err = np.full_like(cube.stokes_i, 1e-3)
     result = rmsynth_3d(
@@ -765,7 +772,7 @@ def test_stokes_i_model_error_fit_order_zero(chunked: Callable[..., da.Array]):
         stokes_i_error=chunked(i_err),
         fit_order=0,
         stokes_i_snr_cut=0.0,
-        compute_model_error=True,
+        model_error=model_error,
         n_error_samples=100,
         d_phi_radm2=D_PHI_RADM2,
         weight_type="uniform",
