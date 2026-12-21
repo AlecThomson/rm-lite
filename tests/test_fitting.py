@@ -211,6 +211,24 @@ def test_compiled_fit_keeps_a_flat_model(
         assert np.isfinite(fit.pcov).all()
 
 
+def test_compiled_flat_fit_leaves_a_negative_flux_to_scipy() -> None:
+    """A flat model whose Cauchy fit lands below the flux >= 0 bound is left to
+    scipy, whose solver keeps to the bound"""
+    rng = np.random.default_rng(23)
+    x_arr = np.linspace(0.8, 1.2, 96)
+    error_arr = np.full(x_arr.size, 1e-3)
+    stokes_i_arr = rng.normal(-0.05, 1e-3, x_arr.size)
+    fit = lm_fit(
+        x_arr,
+        stokes_i_arr,
+        error_arr,
+        np.array([0.01]),
+        ModelSettings(log_model=False, f_scale=3.0),
+    )
+    assert not fit.converged
+    assert fit.popt[0] <= 0
+
+
 def test_dynamic_fit_picks_the_same_order(
     monkeypatch: pytest.MonkeyPatch, scipy_fits_only: MonkeyPatcher
 ) -> None:
