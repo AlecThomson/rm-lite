@@ -31,6 +31,7 @@ from rm_lite.utils.arrays import (
     broadcast_over_channels,
     complex_dtype,
     float_if_scalar,
+    interp_rows,
     nd_to_two_d,
     real_dtype,
     two_d_to_nd,
@@ -2425,18 +2426,6 @@ sigma_add_schema = pl.Schema(
 )
 
 
-def _interp_rows(
-    x: NDArray[np.float64], xp: NDArray[np.float64], fp: NDArray[Any]
-) -> NDArray[Any]:
-    """`np.interp(x[i], xp, fp[i])` for every row `i` at once."""
-    lower = np.clip(np.searchsorted(xp, x, side="right") - 1, 0, xp.size - 2)
-    frac = np.clip((x - xp[lower]) / (xp[lower + 1] - xp[lower]), 0.0, 1.0)
-    rows = np.arange(fp.shape[0])
-    below = fp[rows, lower]
-    result: NDArray[Any] = below + frac * (fp[rows, lower + 1] - below)
-    return result
-
-
 def get_fdf_parameters(
     fdf_arr: NDArray[np.complexfloating],
     phi_arr_radm2: NDArray[np.float64],
@@ -2537,8 +2526,8 @@ def get_fdf_parameters(
     peak_pi_fit_index = np.interp(
         peak_rm_fit, phi_arr_radm2, np.arange(phi_arr_radm2.shape[-1], dtype="f4")
     )
-    peak_u_fit = _interp_rows(peak_rm_fit, phi_arr_radm2, fdf_2d.imag)
-    peak_q_fit = _interp_rows(peak_rm_fit, phi_arr_radm2, fdf_2d.real)
+    peak_u_fit = interp_rows(peak_rm_fit, phi_arr_radm2, fdf_2d.imag)
+    peak_q_fit = interp_rows(peak_rm_fit, phi_arr_radm2, fdf_2d.real)
     # Angles, debiasing and errors are the same for one sightline as for a whole
     # cube, so they come from the shared `calc_peak_stats`.
     peak_stats = calc_peak_stats(

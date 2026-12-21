@@ -9,7 +9,7 @@ import polars as pl
 from numpy.typing import NDArray
 
 from rm_lite.tools_1d.rmsynth import RMSynth1DBatchResults, RMSynth1DResults
-from rm_lite.utils.arrays import at_precision
+from rm_lite.utils.arrays import at_precision, interp_rows
 from rm_lite.utils.clean import (
     MultiscaleOptions,
     RMCleanOptions,
@@ -19,7 +19,6 @@ from rm_lite.utils.clean import (
 from rm_lite.utils.logging import logger
 from rm_lite.utils.synthesis import (
     TheoreticalNoise,
-    _interp_rows,
     frame_with_schema,
     get_fdf_parameters,
     lambda2_to_freq,
@@ -306,7 +305,7 @@ def run_rmclean_from_synth_batch(
     lam_sq_0_arr = synth_parameters["lam_sq_0_m2"].to_numpy().astype(np.float64)
     fwhm_rmsf_radm2 = float(synth_parameters["fwhm_rmsf_radm2"][0])
     freq_order = np.argsort(freq_arr_hz)
-    stokes_i_reference_flux = _interp_rows(
+    stokes_i_reference_flux = interp_rows(
         lambda2_to_freq(lam_sq_0_arr),
         freq_arr_hz[freq_order],
         stokes_i_arrs.stokes_i_model_arr[:, freq_order].astype(np.float64),
