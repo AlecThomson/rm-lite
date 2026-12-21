@@ -24,4 +24,5 @@ examples/parallel_3d_dask.ipynb
 :maxdepth: 1
 :caption: Notes:
 clean_loop
+performance
 ```

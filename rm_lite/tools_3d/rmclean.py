@@ -467,6 +467,8 @@ def run_rmclean(
 ) -> RMClean3DResults:
     """Run RM-CLEAN on chunked dirty FDF and RMSF cubes.
 
+    The Performance page of the docs lists the options that cost the most.
+
     Args:
         fdf_dirty_cube (da.Array): Dirty FDF, (n_phi, ny, nx), chunked spatially only.
         rmsf (NDArray[np.complexfloating] | da.Array): The shared RMSF,

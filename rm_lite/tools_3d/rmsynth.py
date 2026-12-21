@@ -670,7 +670,7 @@ def rmsynth_3d(
 
     With a Stokes I cube or model, Q/U are divided by a per-pixel Stokes I model
     and the FDF is scaled to flux at the reference frequency; otherwise it stays
-    in Q/U flux.
+    in Q/U flux. The Performance page of the docs lists the options that cost the most.
 
     Args:
         stokes_q (da.Array): Stokes Q, (n_freq, ny, nx), chunked spatially only.

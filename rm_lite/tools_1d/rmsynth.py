@@ -605,6 +605,8 @@ def run_rmsynth_batch(
     Tables have a row per spectrum, keyed by `spectrum`; arrays a leading spectrum
     axis. The reference lambda^2 and weighting spectral index are shared, so the
     spectra share one RMSF, unless `lam_sq_0_m2="per_pixel"` or they are pinned.
+    One spectrum flagged differently from the rest gives every spectrum its own
+    RMSF. The Performance page of the docs lists the options that cost the most.
 
     Args:
         freq_arr_hz (NDArray[np.floating]): Frequencies in Hz, (n_chan,).
