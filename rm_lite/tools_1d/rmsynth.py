@@ -51,7 +51,7 @@ from rm_lite.utils.synthesis import (
 
 
 class FDFArrays(NamedTuple):
-    """The dirty FDF"""
+    """The dirty FDF; a batch adds a leading spectrum axis"""
 
     phi_arr_radm2: NDArray[np.floating]
     """Faraday depths"""
@@ -60,7 +60,7 @@ class FDFArrays(NamedTuple):
 
 
 class RMSFArrays(NamedTuple):
-    """The RMSF"""
+    """The RMSF; a batch adds a leading spectrum axis"""
 
     phi2_arr_radm2: NDArray[np.floating]
     """Faraday depths, twice the FDF's range"""
@@ -69,7 +69,8 @@ class RMSFArrays(NamedTuple):
 
 
 class StokesIArrays(NamedTuple):
-    """The spectra RM-synthesis was run on, per channel"""
+    """The spectra RM-synthesis was run on, per channel; a batch adds a leading
+    spectrum axis"""
 
     freq_arr_hz: NDArray[np.floating]
     """Frequencies"""
@@ -100,6 +101,22 @@ class RMSynth1DResults(NamedTuple):
     """Spectra per channel"""
     stokes_i_terms: pl.DataFrame
     """Fitted Stokes I model terms, one row per term"""
+
+
+class RMSynth1DBatchResults(NamedTuple):
+    """Results of batched RM-synthesis: tables keyed by `spectrum`, numpy arrays
+    with a leading spectrum axis"""
+
+    fdf_parameters: pl.DataFrame
+    """FDF parameters, one row per spectrum"""
+    fdf_arrs: FDFArrays
+    """Dirty FDFs, (n_spec, n_phi)"""
+    rmsf_arrs: RMSFArrays
+    """RMSFs, (n_spec, n_phi_double)"""
+    stokes_i_arrs: StokesIArrays
+    """Spectra per channel, (n_spec, n_chan)"""
+    stokes_i_terms: pl.DataFrame
+    """Fitted Stokes I model terms, one row per spectrum and term"""
 
 
 stokes_i_terms_schema = pl.Schema(
@@ -469,9 +486,9 @@ def _run_rmsynth(
             freq_arr_hz=stokes_data.freq_arr_hz,
             complex_pol_arr=stokes_data.complex_pol_arr,
             complex_pol_error=stokes_data.complex_pol_error,
-            frac_pol=float(fdf_parameters["peak_pi_fit"][0]) / pol_scale,
-            psi0_deg=float(fdf_parameters["peak_pa0_fit_deg"][0]),
-            rm_radm2=float(fdf_parameters["peak_rm_fit"][0]),
+            frac_pol=fdf_parameters["peak_pi_fit"].item() / pol_scale,
+            psi0_deg=fdf_parameters["peak_pa0_fit_deg"].item(),
+            rm_radm2=fdf_parameters["peak_rm_fit"].item(),
         ).sigma_add_p
         sigma_add_columns = {
             "sigma_add": float(sigma_add.sigma_add),
@@ -589,7 +606,7 @@ def run_rmsynth_batch(
     model_error: ModelErrorType | None = None,
     n_error_samples: int = 1000,
     compute_sigma_add: bool = True,
-) -> RMSynth1DResults:
+) -> RMSynth1DBatchResults:
     """Run RM-synthesis on a batch of 1D spectra at once.
 
     `run_rmsynth` for many spectra on one frequency axis, run as a cube through
@@ -621,7 +638,7 @@ def run_rmsynth_batch(
             and the rest: See `run_rmsynth` and `rmsynth_3d`.
 
     Returns:
-        RMSynth1DResults: As `run_rmsynth`, one row per spectrum and a leading
+        RMSynth1DBatchResults: As `run_rmsynth`, one row per spectrum and a leading
             spectrum axis on every array.
     """
     complex_pol_arr = np.atleast_2d(complex_pol_arr)
@@ -801,7 +818,7 @@ def run_rmsynth_batch(
         shared = at_precision(np.asarray(arr), dtype)
         return np.broadcast_to(shared, (n_spec, *shared.shape))
 
-    return RMSynth1DResults(
+    return RMSynth1DBatchResults(
         fdf_parameters=fdf_parameters,
         fdf_arrs=FDFArrays(
             phi_arr_radm2=each(synth.phi_arr_radm2),

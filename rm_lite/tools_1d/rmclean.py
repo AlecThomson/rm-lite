@@ -8,7 +8,7 @@ import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
-from rm_lite.tools_1d.rmsynth import RMSynth1DResults
+from rm_lite.tools_1d.rmsynth import RMSynth1DBatchResults, RMSynth1DResults
 from rm_lite.utils.arrays import at_precision
 from rm_lite.utils.clean import (
     MultiscaleOptions,
@@ -37,7 +37,7 @@ rmclean_scalar_schema = pl.Schema(
 
 
 class RMCleanArrays(NamedTuple):
-    """The FDFs before and after RM-CLEAN"""
+    """The FDFs before and after RM-CLEAN; a batch adds a leading spectrum axis"""
 
     phi_arr_radm2: NDArray[np.floating]
     """Faraday depths"""
@@ -60,6 +60,18 @@ class RMClean1DResults(NamedTuple):
     """FDFs"""
     clean_parameters: pl.DataFrame
     """RM-CLEAN mask, threshold and iterations, one row"""
+
+
+class RMClean1DBatchResults(NamedTuple):
+    """Results of batched RM-CLEAN: tables keyed by `spectrum`, numpy arrays with
+    a leading spectrum axis"""
+
+    fdf_parameters: pl.DataFrame
+    """FDF parameters of the clean FDFs, one row per spectrum"""
+    fdf_arrs: RMCleanArrays
+    """FDFs, (n_spec, n_phi)"""
+    clean_parameters: pl.DataFrame
+    """RM-CLEAN mask, threshold and iterations, one row per spectrum"""
 
 
 def run_rmclean_from_synth(
@@ -111,9 +123,9 @@ def run_rmclean_from_synth(
     stokes_i_arrs = rm_synth_1d_results.stokes_i_arrs
 
     theoretical_noise = TheoreticalNoise(
-        fdf_error_noise=float(fdf_parameters["fdf_error_noise"].to_numpy().squeeze()),
-        fdf_q_noise=float(fdf_parameters["fdf_q_noise"].to_numpy().squeeze()),
-        fdf_u_noise=float(fdf_parameters["fdf_u_noise"].to_numpy().squeeze()),
+        fdf_error_noise=fdf_parameters["fdf_error_noise"].item(),
+        fdf_q_noise=fdf_parameters["fdf_q_noise"].item(),
+        fdf_u_noise=fdf_parameters["fdf_u_noise"].item(),
     )
 
     logger.info(f"Theoretical noise: {theoretical_noise}")
@@ -132,7 +144,7 @@ def run_rmclean_from_synth(
     freq_order = np.argsort(freq_arr_hz)
     stokes_i_reference_flux = float(
         np.interp(
-            lambda2_to_freq(float(fdf_parameters["lam_sq_0_m2"].to_numpy()[0])),
+            lambda2_to_freq(fdf_parameters["lam_sq_0_m2"].item()),
             freq_arr_hz[freq_order],
             stokes_i_arrs.stokes_i_model_arr[freq_order],
         )
@@ -173,7 +185,7 @@ def run_rmclean_from_synth(
             clark=clark,
         ),
         multiscale_options=multiscale_options,
-        phi_max_scale_radm2=float(fdf_parameters["phi_max_scale_radm2"][0]),
+        phi_max_scale_radm2=fdf_parameters["phi_max_scale_radm2"].item(),
     )
     (
         clean_fdf_arr,
@@ -186,16 +198,16 @@ def run_rmclean_from_synth(
     fdf_parameters = get_fdf_parameters(
         fdf_arr=rm_clean_results.clean_fdf_arr,
         phi_arr_radm2=phi_arr_radm2,
-        fwhm_rmsf_radm2=float(fdf_parameters["fwhm_rmsf_radm2"].to_numpy().squeeze()),
+        fwhm_rmsf_radm2=fdf_parameters["fwhm_rmsf_radm2"].item(),
         freq_arr_hz=freq_arr_hz,
         complex_pol_arr=stokes_i_arrs.complex_pol_arr,
         lambda_sq_arr_m2=stokes_i_arrs.lambda_sq_arr_m2.astype(np.float64),
-        lam_sq_0_m2=float(fdf_parameters["lam_sq_0_m2"].to_numpy().squeeze()),
+        lam_sq_0_m2=fdf_parameters["lam_sq_0_m2"].item(),
         stokes_i_reference_flux=stokes_i_reference_flux,
         theoretical_noise=theoretical_noise,
         fit_function=cast(
             "Literal['log', 'linear']",
-            str(fdf_parameters["fit_function"].to_numpy().squeeze()),
+            fdf_parameters["fit_function"].item(),
         ),
         moment_threshold_snr=moment_threshold_snr,
         # sigma_add depends only on the Q/U data, which RM-CLEAN does not change
@@ -229,7 +241,7 @@ def run_rmclean_from_synth(
 
 
 def run_rmclean_from_synth_batch(
-    rm_synth_1d_results: RMSynth1DResults,
+    rm_synth_1d_results: RMSynth1DBatchResults,
     auto_mask: float = 7,
     auto_threshold: float = 1,
     max_iter: int = 100_000,
@@ -246,14 +258,14 @@ def run_rmclean_from_synth_batch(
     multiscale_max_iter_sub_minor: int = 10_000,
     multiscale_sub_minor_fraction: float = 0.5,
     multiscale_selection_margin: float = 0.08,
-) -> RMClean1DResults:
+) -> RMClean1DBatchResults:
     """Run RM-CLEAN on the results of `run_rmsynth_batch`.
 
     As `run_rmclean_from_synth` for each spectrum, in one call. The mask and
     threshold scale with each spectrum's own theoretical noise.
 
     Args:
-        rm_synth_1d_results (RMSynth1DResults): Results from `run_rmsynth_batch`.
+        rm_synth_1d_results (RMSynth1DBatchResults): Results from `run_rmsynth_batch`.
         auto_mask (float, optional): Masking threshold in SNR. Defaults to 7.
         auto_threshold (float, optional): Cleaning threshold in SNR. Defaults to 1.
         max_iter (int, optional): Maximum CLEAN iterations. Defaults to 100_000.
@@ -272,7 +284,7 @@ def run_rmclean_from_synth_batch(
         multiscale_selection_margin (float, optional): Hybrid scale-selection parsimony margin in [0, 1). Among scales within this fraction of the best matched-filter score the smallest is chosen, keeping points on the delta scale. Defaults to 0.08.
 
     Returns:
-        RMClean1DResults: As `run_rmclean_from_synth`, one row per spectrum and
+        RMClean1DBatchResults: As `run_rmclean_from_synth`, one row per spectrum and
             arrays with a leading n_spec axis.
     """
     fdf_arrs = rm_synth_1d_results.fdf_arrs
@@ -382,7 +394,7 @@ def run_rmclean_from_synth_batch(
         )
     )
 
-    return RMClean1DResults(
+    return RMClean1DBatchResults(
         fdf_parameters=fdf_parameters,
         fdf_arrs=rmclean_arrs,
         clean_parameters=clean_parameters,
