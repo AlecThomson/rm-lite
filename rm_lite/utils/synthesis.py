@@ -54,10 +54,6 @@ from rm_lite.utils.fitting import (
 from rm_lite.utils.logging import logger
 from rm_lite.utils.spectra import faraday_simple_spectrum
 
-# Ricean polarisation-bias correction: debiased P = sqrt(P^2 - factor * sigma^2)
-# (POSSUM report 11).
-POLARISATION_BIAS_FACTOR = 2.3
-
 
 class FWHM(NamedTuple):
     fwhm_rmsf_radm2: float
@@ -71,7 +67,7 @@ class FWHM(NamedTuple):
 class RMsynthResults(NamedTuple):
     """Results of the RM-synthesis calculation"""
 
-    fdf_dirty_cube: NDArray[np.float64]
+    fdf_dirty_cube: NDArray[np.floating]
     """The Faraday dispersion function cube"""
     lam_sq_0_m2: float
     """The reference lambda^2 value"""
@@ -80,13 +76,13 @@ class RMsynthResults(NamedTuple):
 class RMSFResults(NamedTuple):
     """Results of the RMSF calculation"""
 
-    rmsf_cube: NDArray[np.float64]
+    rmsf_cube: NDArray[np.floating]
     """The RMSF cube"""
-    phi_double_arr_radm2: NDArray[np.float64]
+    phi_double_arr_radm2: NDArray[np.floating]
     """The (double length) Faraday depth array"""
-    fwhm_rmsf_arr: NDArray[np.float64]
+    fwhm_rmsf_arr: NDArray[np.floating]
     """The FWHM of the RMSF main lobe"""
-    fit_status_arr: NDArray[np.float64]
+    fit_status_arr: NDArray[np.floating]
     """The status of the RMSF fit"""
 
 
@@ -97,15 +93,15 @@ class StokesData(NamedTuple):
     """ Stokes Q and U array """
     complex_pol_error: NDArray[np.complexfloating]
     """ Stokes Q and U error array """
-    freq_arr_hz: NDArray[np.float64]
+    freq_arr_hz: NDArray[np.floating]
     """ Frequency array in Hz """
-    stokes_i_arr: NDArray[np.float64] | None = None
+    stokes_i_arr: NDArray[np.floating] | None = None
     """ Stokes I array """
-    stokes_i_error_arr: NDArray[np.float64] | None = None
+    stokes_i_error_arr: NDArray[np.floating] | None = None
     """ Stokes I error array """
-    stokes_i_model_arr: NDArray[np.float64] | None = None
+    stokes_i_model_arr: NDArray[np.floating] | None = None
     """ Stokes I model array """
-    stokes_i_model_error: NDArray[np.float64] | None = None
+    stokes_i_model_error: NDArray[np.floating] | None = None
     """ Stokes I model error array """
 
 
@@ -122,11 +118,11 @@ class TheoreticalNoise(NamedTuple):
     lazy, when the weights vary per pixel.
     """
 
-    fdf_error_noise: float | NDArray[np.float64] | da.Array
+    fdf_error_noise: float | NDArray[np.floating] | da.Array
     """Theoretical noise of the FDF"""
-    fdf_q_noise: float | NDArray[np.float64] | da.Array
+    fdf_q_noise: float | NDArray[np.floating] | da.Array
     """Theoretical noise of the real FDF"""
-    fdf_u_noise: float | NDArray[np.float64] | da.Array
+    fdf_u_noise: float | NDArray[np.floating] | da.Array
     """Theoretical noise of the imaginary FDF"""
 
 
@@ -176,15 +172,11 @@ class FDFOptions:
     rmsf_fitting_size: float = 1.25
     """ Width of the RMSF fit window in analytic FWHMs, cut at the main lobe """
     lam_sq_0_m2: float | LamSq0Mode = "auto"
-    """ Reference lambda^2 in m^2, or "auto"/"per_pixel" to derive one. The
-    Stokes I reference frequency is derived from it, so the phase and flux
-    references always match. """
+    """Reference lambda^2 in m^2, or "auto"/"per_pixel" to derive one"""
     stokes_i_weighting: StokesIWeighting | None = "global"
-    """ Inverse-variance weights for the Q/U that were divided by Stokes I:
-    "global" or "per_pixel" (see `StokesIWeighting`); None keeps 1/sigma^2 """
+    """How weights follow the Stokes I division; None keeps 1/sigma^2"""
     stokes_i_weight_alpha: float | Literal["auto"] = "auto"
-    """ Spectral index of the field-wide spectrum, or "auto" to fit it to the
-    summed Stokes I """
+    """Spectral index for "global" weighting, or "auto" to fit it"""
 
     def __post_init__(self) -> None:
         if isinstance(self.lam_sq_0_m2, str):
@@ -241,7 +233,7 @@ class FDFOptions:
 
 
 def calc_mom2_fdf(
-    complex_fdf_arr: NDArray[np.complexfloating], phi_arr_radm2: NDArray[np.float64]
+    complex_fdf_arr: NDArray[np.complexfloating], phi_arr_radm2: NDArray[np.floating]
 ) -> float:
     """
     Calculate the 2nd moment of the polarised intensity FDF. Can be applied to
@@ -260,9 +252,9 @@ def calc_mom2_fdf(
 
 def validate_phi_arr(
     complex_fdf_arr: NDArray[np.complexfloating] | NDArray[np.floating],
-    phi_arr_radm2: NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
     axis: int,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """`phi_arr_radm2` as float64, checked against the FDF's Faraday depth axis."""
     phi_arr_radm2 = np.asarray(phi_arr_radm2, dtype=np.float64)
     if phi_arr_radm2.ndim != 1 or phi_arr_radm2.shape[0] < 2:
@@ -284,32 +276,29 @@ class FaradayMoments(NamedTuple):
     reduced away: a scalar for one sightline, a map for a cube.
     """
 
-    mom0: NDArray[np.float64]
-    """Zeroth moment: total polarised intensity, in flux units (the input's
-    amplitude units with any per-RMSF scaling divided out)"""
-    mom0_debias: NDArray[np.float64]
+    mom0: NDArray[np.floating]
+    """Zeroth moment, total polarised intensity in flux units"""
+    mom0_debias: NDArray[np.floating]
     """`mom0` less the noise's own contribution; NaN without `fdf_error`"""
-    mom0_error: NDArray[np.float64]
+    mom0_error: NDArray[np.floating]
     """1-sigma error on `mom0`; NaN without `fdf_error`"""
-    mom1: NDArray[np.float64]
+    mom1: NDArray[np.floating]
     """First moment: intensity-weighted mean Faraday depth in rad/m^2"""
-    mom1_error: NDArray[np.float64]
+    mom1_error: NDArray[np.floating]
     """1-sigma error on `mom1` in rad/m^2; NaN without `fdf_error`"""
-    mom2: NDArray[np.float64]
+    mom2: NDArray[np.floating]
     """Second moment: intensity-weighted Faraday depth dispersion in rad/m^2"""
-    mom2_error: NDArray[np.float64]
+    mom2_error: NDArray[np.floating]
     """1-sigma error on `mom2` in rad/m^2; NaN without `fdf_error`"""
-    pi_lam_sq_0: NDArray[np.float64]
-    """Polarised intensity at the reference lambda^2, `|sum(FDF)|` on the `mom0`
-    scale. `mom0` drops the phase, this keeps it, so `pi_lam_sq_0 / mom0` is the
-    depolarisation there. NaN for real input"""
-    pi_lam_sq_0_debias: NDArray[np.float64]
+    pi_lam_sq_0: NDArray[np.floating]
+    """`|sum(FDF)|` on the `mom0` scale; NaN for real input"""
+    pi_lam_sq_0_debias: NDArray[np.floating]
     """`pi_lam_sq_0` corrected for polarisation bias; NaN without `fdf_error`"""
-    pi_lam_sq_0_error: NDArray[np.float64]
+    pi_lam_sq_0_error: NDArray[np.floating]
     """1-sigma error on `pi_lam_sq_0`; NaN without `fdf_error`"""
-    pa_lam_sq_0: NDArray[np.float64]
+    pa_lam_sq_0: NDArray[np.floating]
     """Polarisation angle of `pi_lam_sq_0` in degrees. NaN for real input"""
-    pa_lam_sq_0_error: NDArray[np.float64]
+    pa_lam_sq_0_error: NDArray[np.floating]
     """1-sigma error on `pa_lam_sq_0` in degrees; NaN without `fdf_error`"""
 
 
@@ -330,9 +319,9 @@ def coherent_polarisation(
     complex_fdf_arr: NDArray[np.complexfloating] | NDArray[np.floating],
     valid: NDArray[np.bool_],
     axis: int,
-    scale: float | NDArray[np.float64],
-    nan_like: NDArray[np.float64],
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    scale: float | NDArray[np.floating],
+    nan_like: NDArray[np.floating],
+) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
     """`|sum(FDF)|` and its polarisation angle, scaled to the `mom0` units.
 
     Real input carries no phase, so both are NaN.
@@ -352,11 +341,11 @@ def coherent_polarisation(
 
 
 def weighted_moment_error(
-    fdf_error: float | NDArray[np.float64],
-    deviation_sq_sum: NDArray[np.float64],
-    weight_sum: NDArray[np.float64],
-    n_correlated: float | NDArray[np.float64],
-) -> NDArray[np.float64]:
+    fdf_error: float | NDArray[np.floating],
+    deviation_sq_sum: NDArray[np.floating],
+    weight_sum: NDArray[np.floating],
+    n_correlated: float | NDArray[np.floating],
+) -> NDArray[np.floating]:
     """1-sigma error on a weight-normalised sum of squared deviations.
 
     `n_correlated` is how many samples the noise is correlated over, so an
@@ -367,77 +356,60 @@ def weighted_moment_error(
 
 def calc_faraday_moments(
     complex_fdf_arr: NDArray[np.complexfloating] | NDArray[np.floating],
-    phi_arr_radm2: NDArray[np.float64],
-    fwhm_rmsf_radm2: float | NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
+    fwhm_rmsf_radm2: float | NDArray[np.floating],
     fdf_units: FDFUnits,
     axis: int = 0,
-    fdf_error: float | NDArray[np.float64] | None = None,
-    threshold: float | NDArray[np.float64] | None = None,
+    fdf_error: float | NDArray[np.floating] | None = None,
+    threshold: float | NDArray[np.floating] | None = None,
     auto_threshold_sigma: float | None = None,
     debias: bool = False,
     lam_sq_0_m2: float | None = None,
     debias_filter_size: int = 5,
     min_weight_fraction: float | None = None,
 ) -> FaradayMoments:
-    """Compute the zeroth, first, and second moments of a Faraday depth spectrum.
+    """Zeroth, first and second Faraday moments of an FDF.
 
-    Pass `fdf_units="per_rmsf"` for an FDF (dirty, residual or restored clean)
-    and `"integrated"` for a CLEAN component model. mom0 is in flux units for
-    both: an unresolved component of peak amplitude P gives `mom0 = P`.
+    mom0 is in flux units: an unresolved component of peak amplitude P gives
+    `mom0 = P`. Complex input is reduced with `np.abs`; real input, such as the
+    signed output of `debias_fdf`, is used as is, so noise does not build up a
+    positive floor. Works on numpy or dask arrays of any shape; for dask the
+    Faraday depth axis must be one chunk.
 
-    Complex input is reduced with `np.abs`; real input is used as-is, so the
-    signed debiased amplitudes from `debias_fdf` integrate without folding noise
-    into a positive floor. `debias=True` applies that debiasing internally (needs
-    `lam_sq_0_m2` and a spatial axis), giving unbiased moments with no threshold.
-
-    Works on numpy or dask arrays of any dimensionality: the Faraday depth axis
-    is reduced away, the rest preserved. `auto_threshold_sigma` and `debias=True`
-    reduce over the Faraday depth axis, so for dask that axis must be one chunk.
+    Errors propagate `fdf_error` to first order, scaled by
+    `fwhm_rmsf_radm2 / delta_phi` for the noise correlated over one RMSF. They are
+    good to ~20% where there is signal, and ~1.5x conservative over the whole grid.
 
     Args:
         complex_fdf_arr (NDArray[np.complexfloating]): Complex (or real) FDF.
-        phi_arr_radm2 (NDArray[np.float64]): Uniformly spaced Faraday depth array in rad/m^2.
-        fwhm_rmsf_radm2 (float | NDArray[np.float64]): FWHM of the RMSF main lobe in rad/m^2.
-            An array must broadcast against the FDF shape with the Faraday depth axis removed.
-        fdf_units (FDFUnits): `"per_rmsf"` for an FDF, `"integrated"` for a
-            CLEAN component model, whose amplitudes are fluxes already.
-        axis (int, optional): Faraday depth axis of `complex_fdf_arr`. Defaults to 0.
-        fdf_error (float | NDArray[np.float64] | None, optional): 1-sigma FDF
-            noise per component (e.g. `TheoreticalNoise.fdf_error_noise`). Every
-            error and debiased field is NaN without it. Defaults to None.
-        threshold (float | None, optional): Exclude amplitudes below this value
-            (in FDF amplitude units). Not supported with `debias=True`. Defaults to None.
-        auto_threshold_sigma (float | None, optional): Exclude amplitudes below this
-            multiple of the per-spectrum noise (a robust `mad_std` of the real and
-            imaginary parts). Mutually exclusive with `threshold`, and not supported
-            with `debias=True`. Defaults to None.
-        debias (bool, optional): Debias the FDF amplitudes with `debias_fdf`
-            before computing the moments. Requires complex input with a spatial
-            axis, and `lam_sq_0_m2`. Defaults to False.
-        lam_sq_0_m2 (float | None, optional): Reference wavelength^2 of the
-            RM-synthesis derotation, passed to `debias_fdf`. Required when
-            `debias=True`. Defaults to None.
-        debias_filter_size (int, optional): Spatial median filter size passed
-            to `debias_fdf`. Defaults to 5.
-        min_weight_fraction (float | None, optional): Opt-in guard for signed
-            input. When set, mom1/mom2 are NaN wherever the net weight
-            `|sum(amplitude)|` is below this fraction of the total absolute
-            weight `sum(|amplitude|)`, so near-cancelling noise spectra do not
-            yield spurious finite Faraday depths. mom0 is unaffected. Off by
-            default (irreversible masking); a mom0 detection cut is the
-            alternative. Defaults to None.
+        phi_arr_radm2 (NDArray[np.floating]): Uniformly spaced Faraday depths in rad/m^2.
+        fwhm_rmsf_radm2 (float | NDArray[np.floating]): RMSF FWHM in rad/m^2, a
+            scalar or broadcastable against the FDF without its Faraday axis.
+        fdf_units (FDFUnits): `"per_rmsf"` for an FDF, `"integrated"` for a CLEAN
+            component model.
+        axis (int, optional): Faraday depth axis. Defaults to 0.
+        fdf_error (float | NDArray[np.floating] | None, optional): 1-sigma FDF
+            noise. Errors and debiased fields are NaN without it. Defaults to None.
+        threshold (float | None, optional): Leave out amplitudes below this.
+            Defaults to None.
+        auto_threshold_sigma (float | None, optional): Leave out amplitudes below
+            this many times each spectrum's `mad_std` noise. Not with `threshold`.
+            Defaults to None.
+        debias (bool, optional): Debias with `debias_fdf` first. Needs complex
+            input with a spatial axis and `lam_sq_0_m2`, and no threshold.
+            Defaults to False.
+        lam_sq_0_m2 (float | None, optional): Reference lambda^2 for `debias_fdf`.
+            Defaults to None.
+        debias_filter_size (int, optional): Median filter size for `debias_fdf`.
+            Defaults to 5.
+        min_weight_fraction (float | None, optional): For signed input, NaN mom1
+            and mom2 where `|sum(amp)|` is below this fraction of `sum(|amp|)`, so
+            cancelling noise gives no Faraday depth. Defaults to None.
 
     Returns:
-        FaradayMoments: mom0 (flux units), mom1 (rad/m^2), mom2
-            (dispersion, rad/m^2), the polarised intensity and angle at the
-            reference lambda^2, and an error for each. Spectra with no
-            amplitude above the threshold have mom0 = 0 and mom1 = mom2 = NaN;
-            blank (all-NaN) spectra are NaN throughout.
-
-    Errors propagate `fdf_error` to first order, scaled by
-    `fwhm_rmsf_radm2 / delta_phi` since the noise is correlated over one RMSF
-    width. Good to ~20% on samples carrying signal, ~1.5x conservative over the
-    whole grid and for mom1 near the detection limit.
+        FaradayMoments: The moments, the intensity and angle at the reference
+            lambda^2, and their errors. A spectrum with nothing above the threshold
+            has mom0 = 0 and NaN mom1 and mom2; an all-NaN one is NaN throughout.
     """
     if fdf_units not in get_args(FDFUnits):
         msg = f"`fdf_units` must be one of {get_args(FDFUnits)}, got {fdf_units!r}."
@@ -475,7 +447,7 @@ def calc_faraday_moments(
     else:
         # Real input is taken as-is: signed debiased amplitudes must keep
         # their negative noise samples so the bias cancels in the sums
-        abs_fdf_arr = cast("NDArray[np.float64]", complex_fdf_arr)
+        abs_fdf_arr = cast("NDArray[np.floating]", complex_fdf_arr)
 
     if auto_threshold_sigma is not None:
         _require_single_chunk_on_axis(
@@ -606,68 +578,62 @@ def calc_faraday_moments(
 
 
 def debias_polarised_intensity(
-    amplitude: float | NDArray[np.float64], error: float | NDArray[np.float64]
-) -> NDArray[np.float64]:
+    amplitude: float | NDArray[np.floating], error: float | NDArray[np.floating]
+) -> NDArray[np.floating]:
     """Polarised intensity corrected for Ricean bias, `sqrt(P^2 - 2.3 sigma^2)`.
 
-    POSSUM report 11. Clipped at zero, where the noise accounts for the whole
-    amplitude. Which amplitudes are worth debiasing is the caller's call: below
-    a few sigma the correction is unreliable.
+    POSSUM report 11. Clipped at zero. Unreliable below a few sigma.
     """
     return cast(
-        "NDArray[np.float64]",
-        np.sqrt(
-            np.clip(amplitude**2.0 - POLARISATION_BIAS_FACTOR * error**2.0, 0, None)
-        ),
+        "NDArray[np.floating]",
+        np.sqrt(np.clip(amplitude**2.0 - 2.3 * error**2.0, 0, None)),
     )
 
 
 def polarisation_angle_deg(
     complex_pol: complex | NDArray[np.complexfloating],
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Polarisation angle of Q + iU in degrees, wrapped into [0, 180)."""
     return 0.5 * np.degrees(np.arctan2(complex_pol.imag, complex_pol.real)) % 180.0
 
 
 def derotate_angle_deg(
-    pa_deg: float | NDArray[np.float64],
-    rm_radm2: float | NDArray[np.float64],
-    lam_sq_0_m2: float | NDArray[np.float64],
-) -> NDArray[np.float64]:
+    pa_deg: float | NDArray[np.floating],
+    rm_radm2: float | NDArray[np.floating],
+    lam_sq_0_m2: float | NDArray[np.floating],
+) -> NDArray[np.floating]:
     """`pa_deg` derotated from `lam_sq_0_m2` to lambda^2 = 0: the intrinsic angle."""
     return np.degrees(np.radians(pa_deg) - rm_radm2 * lam_sq_0_m2) % 180.0
 
 
 def polarisation_angle_error_deg(
-    amplitude: float | NDArray[np.float64], error: float | NDArray[np.float64]
-) -> NDArray[np.float64]:
+    amplitude: float | NDArray[np.floating], error: float | NDArray[np.floating]
+) -> NDArray[np.floating]:
     """1-sigma polarisation angle error in degrees, `sigma / 2P`.
 
     Brentjens & de Bruyn 2005, eq. A.12.
     """
-    return cast("NDArray[np.float64]", np.degrees(error / (2.0 * amplitude)))
+    return cast("NDArray[np.floating]", np.degrees(error / (2.0 * amplitude)))
 
 
 def faraday_depth_error_radm2(
-    amplitude: float | NDArray[np.float64],
-    error: float | NDArray[np.float64],
-    fwhm_rmsf_radm2: float | NDArray[np.float64],
-) -> NDArray[np.float64]:
+    amplitude: float | NDArray[np.floating],
+    error: float | NDArray[np.floating],
+    fwhm_rmsf_radm2: float | NDArray[np.floating],
+) -> NDArray[np.floating]:
     """1-sigma Faraday depth error: the RMSF width over twice the SNR."""
-    return cast("NDArray[np.float64]", fwhm_rmsf_radm2 * error / (2.0 * amplitude))
+    return cast("NDArray[np.floating]", fwhm_rmsf_radm2 * error / (2.0 * amplitude))
 
 
 def intrinsic_angle_error_deg(
-    amplitude: float | NDArray[np.float64],
-    error: float | NDArray[np.float64],
-    lam_sq_0_m2: float | NDArray[np.float64],
-    lambda_sq_arr_m2: NDArray[np.float64],
-) -> NDArray[np.float64]:
-    """1-sigma error in degrees on the derotated (intrinsic) angle.
+    amplitude: float | NDArray[np.floating],
+    error: float | NDArray[np.floating],
+    lam_sq_0_m2: float | NDArray[np.floating],
+    lambda_sq_arr_m2: NDArray[np.floating],
+) -> NDArray[np.floating]:
+    """1-sigma error in degrees on the intrinsic angle.
 
-    Brentjens & de Bruyn 2005, eq. A.20: extrapolating the angle to lambda^2 = 0
-    costs a lever arm between `lam_sq_0_m2` and the spread of the channel
-    lambda^2, so a narrow band pays for it.
+    Brentjens & de Bruyn 2005, eq. A.20.
     """
     lam_sq_arr = lambda_sq_arr_m2[np.isfinite(lambda_sq_arr_m2)]
     n_chan = lam_sq_arr.size
@@ -675,7 +641,7 @@ def intrinsic_angle_error_deg(
         n_chan - 1
     )
     return cast(
-        "NDArray[np.float64]",
+        "NDArray[np.floating]",
         np.degrees(
             np.sqrt(
                 error**2.0
@@ -694,67 +660,59 @@ class FaradayPeaks(NamedTuple):
     sightline, a map (numpy or dask) for a cube.
     """
 
-    peak_pi: NDArray[np.float64]
+    peak_pi: NDArray[np.floating]
     """Peak polarised intensity, in the input FDF amplitude units"""
-    peak_pi_debias: NDArray[np.float64]
+    peak_pi_debias: NDArray[np.floating]
     """Peak polarised intensity corrected for polarisation bias; NaN without `fdf_error`"""
-    peak_pi_error: NDArray[np.float64]
-    """1-sigma error on the peak, i.e. `fdf_error` broadcast to the peak's shape.
-    A property of the observation, so it is reported even where no peak was
-    found. NaN without `fdf_error`"""
-    peak_rm_radm2: NDArray[np.float64]
+    peak_pi_error: NDArray[np.floating]
+    """1-sigma error on the peak, `fdf_error` broadcast; NaN without it"""
+    peak_rm_radm2: NDArray[np.floating]
     """Faraday depth of the peak in rad/m^2"""
-    peak_rm_error_radm2: NDArray[np.float64]
+    peak_rm_error_radm2: NDArray[np.floating]
     """1-sigma error on the peak Faraday depth; NaN without `fdf_error`"""
-    peak_pa_deg: NDArray[np.float64]
+    peak_pa_deg: NDArray[np.floating]
     """Polarisation angle at the peak in degrees, at the FDF's reference lambda^2"""
-    peak_pa_error_deg: NDArray[np.float64]
+    peak_pa_error_deg: NDArray[np.floating]
     """1-sigma error on the polarisation angle; NaN without `fdf_error`"""
-    peak_pa0_deg: NDArray[np.float64]
+    peak_pa0_deg: NDArray[np.floating]
     """Derotated (intrinsic) polarisation angle in degrees; NaN without `lam_sq_0_m2`"""
-    peak_pa0_error_deg: NDArray[np.float64]
+    peak_pa0_error_deg: NDArray[np.floating]
     """1-sigma error on the intrinsic angle; NaN without `lambda_sq_arr_m2`"""
 
 
 def calc_peak_stats(
-    peak_pi: float | NDArray[np.float64],
-    peak_rm_radm2: float | NDArray[np.float64],
+    peak_pi: float | NDArray[np.floating],
+    peak_rm_radm2: float | NDArray[np.floating],
     peak_fdf: complex | NDArray[np.complexfloating],
-    fwhm_rmsf_radm2: float | NDArray[np.float64],
-    fdf_error: float | NDArray[np.float64] | None = None,
-    lam_sq_0_m2: float | NDArray[np.float64] | None = None,
-    lambda_sq_arr_m2: NDArray[np.float64] | None = None,
+    fwhm_rmsf_radm2: float | NDArray[np.floating],
+    fdf_error: float | NDArray[np.floating] | None = None,
+    lam_sq_0_m2: float | NDArray[np.floating] | None = None,
+    lambda_sq_arr_m2: NDArray[np.floating] | None = None,
     bias_correction_snr: float = 5.0,
 ) -> FaradayPeaks:
-    """Angles, debiased intensity and errors for an already-located FDF peak.
+    """Angles, debiased intensity and errors for an FDF peak already found.
 
-    Shared by the per-sightline `get_fdf_parameters` and the vectorised cube
-    peak finder `calc_faraday_peaks`. Scalars or arrays (numpy or dask); anything
-    needing an argument that was not given comes back NaN.
+    Scalars or numpy or dask arrays. Anything needing a missing argument is NaN.
 
     Args:
-        peak_pi (float | NDArray[np.float64]): Peak polarised intensity, in FDF amplitude units.
-        peak_rm_radm2 (float | NDArray[np.float64]): Faraday depth of the peak in rad/m^2.
-        peak_fdf (complex | NDArray[np.complexfloating]): Complex FDF at the peak, for the angle.
-        fwhm_rmsf_radm2 (float | NDArray[np.float64]): FWHM of the RMSF main lobe in rad/m^2.
-        fdf_error (float | NDArray[np.float64] | None, optional): Theoretical FDF noise, scalar
-            or a per-pixel map (`TheoreticalNoise.fdf_error_noise`). Enables the
-            errors and the debiased peak. Defaults to None.
-        lam_sq_0_m2 (float | NDArray[np.float64] | None, optional): Reference wavelength^2 the
-            FDF is derotated to, scalar or a per-pixel map
-            (`RMSynth3DResults.lam_sq_0_map`). Enables the intrinsic angle.
-            Defaults to None.
-        lambda_sq_arr_m2 (NDArray[np.float64] | None, optional): Channel lambda^2 in m^2, for
-            the intrinsic-angle error. Defaults to None.
+        peak_pi (float | NDArray[np.floating]): Peak polarised intensity.
+        peak_rm_radm2 (float | NDArray[np.floating]): Faraday depth of the peak in rad/m^2.
+        peak_fdf (complex | NDArray[np.complexfloating]): Complex FDF at the peak.
+        fwhm_rmsf_radm2 (float | NDArray[np.floating]): RMSF FWHM in rad/m^2.
+        fdf_error (float | NDArray[np.floating] | None, optional): FDF noise,
+            scalar or map. Gives the errors and debiased peak. Defaults to None.
+        lam_sq_0_m2 (float | NDArray[np.floating] | None, optional): Reference
+            lambda^2, scalar or map. Gives the intrinsic angle. Defaults to None.
+        lambda_sq_arr_m2 (NDArray[np.floating] | None, optional): Channel lambda^2
+            in m^2, for the intrinsic angle error. Defaults to None.
         bias_correction_snr (float, optional): Debias only peaks at or above this
-            SNR; below it the raw peak is kept. Defaults to 5.0.
+            SNR. Defaults to 5.0.
 
     Returns:
-        FaradayPeaks: Peak intensity, Faraday depth and polarisation angles, with
-            errors, shaped like `peak_pi`.
+        FaradayPeaks: Shaped like `peak_pi`.
     """
     peak_pa_deg = polarisation_angle_deg(peak_fdf)
-    blank = np.full_like(peak_pi, np.nan, dtype=np.float64)
+    blank: NDArray[np.floating] = np.full_like(peak_pi, np.nan, dtype=np.float64)
 
     if fdf_error is None:
         peak_pi_debias = peak_pi_error = peak_rm_error_radm2 = peak_pa_error_deg = blank
@@ -786,10 +744,10 @@ def calc_peak_stats(
         )
 
     return FaradayPeaks(
-        peak_pi=cast("NDArray[np.float64]", peak_pi),
+        peak_pi=cast("NDArray[np.floating]", peak_pi),
         peak_pi_debias=peak_pi_debias,
         peak_pi_error=peak_pi_error,
-        peak_rm_radm2=cast("NDArray[np.float64]", peak_rm_radm2),
+        peak_rm_radm2=cast("NDArray[np.floating]", peak_rm_radm2),
         peak_rm_error_radm2=peak_rm_error_radm2,
         peak_pa_deg=peak_pa_deg,
         peak_pa_error_deg=peak_pa_error_deg,
@@ -800,45 +758,34 @@ def calc_peak_stats(
 
 def calc_faraday_peaks(
     complex_fdf_arr: NDArray[np.complexfloating],
-    phi_arr_radm2: NDArray[np.float64],
-    fwhm_rmsf_radm2: float | NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
+    fwhm_rmsf_radm2: float | NDArray[np.floating],
     axis: int = 0,
-    fdf_error: float | NDArray[np.float64] | None = None,
-    lam_sq_0_m2: float | NDArray[np.float64] | None = None,
-    lambda_sq_arr_m2: NDArray[np.float64] | None = None,
+    fdf_error: float | NDArray[np.floating] | None = None,
+    lam_sq_0_m2: float | NDArray[np.floating] | None = None,
+    lambda_sq_arr_m2: NDArray[np.floating] | None = None,
     bias_correction_snr: float = 5.0,
 ) -> FaradayPeaks:
-    """Locate the peak of a Faraday depth spectrum and measure it.
+    """Find and measure the peak of an FDF.
 
-    The brightest sample and its two neighbours go to
-    `rm_lite.utils.fitting.fit_sampled_peak`, which interpolates the peak
-    sub-sample; `calc_peak_stats` then turns that peak into the angles and
-    errors, exactly as `get_fdf_parameters` does for one spectrum. Finding
-    the peak here is elementwise plus a single reduction over the Faraday depth
-    axis, so numpy or dask arrays of any dimensionality work, chunked however
-    you like.
-
-    A peak the sub-sample fit cannot refine, because it sits on an end sample or
-    its three samples do not turn over, is reported where it sits, at that
-    sample's own Faraday depth. Everything is NaN only for a spectrum with no
-    peak at all: flat, all-zero, or no finite samples. No detection cut is
-    applied: the peak and its error are both reported, so
-    `peak_pi / peak_pi_error` is the SNR to select on.
+    The brightest sample and its neighbours are refined by
+    `rm_lite.utils.fitting.fit_sampled_peak`, then measured by `calc_peak_stats`.
+    A peak on an end sample, or one that does not turn over, is reported at its
+    sample. Only a spectrum with no peak at all is NaN. No detection cut is made:
+    select on `peak_pi / peak_pi_error`. Works on numpy or dask arrays of any
+    shape and chunking.
 
     Args:
-        complex_fdf_arr (NDArray[np.complexfloating]): Complex FDF. Real input has no
-            polarisation angle, so it is rejected.
-        phi_arr_radm2 (NDArray[np.float64]): Uniformly spaced Faraday depth array in rad/m^2.
-        fwhm_rmsf_radm2 (float | NDArray[np.float64]): FWHM of the RMSF main lobe in rad/m^2.
-            An array must broadcast against the FDF shape with the Faraday depth
-            axis removed.
-        axis (int, optional): Faraday depth axis of `complex_fdf_arr`. Defaults to 0.
+        complex_fdf_arr (NDArray[np.complexfloating]): Complex FDF.
+        phi_arr_radm2 (NDArray[np.floating]): Uniformly spaced Faraday depths in rad/m^2.
+        fwhm_rmsf_radm2 (float | NDArray[np.floating]): RMSF FWHM in rad/m^2, a
+            scalar or broadcastable against the FDF without its Faraday axis.
+        axis (int, optional): Faraday depth axis. Defaults to 0.
         fdf_error, lam_sq_0_m2, lambda_sq_arr_m2, bias_correction_snr: See
             `calc_peak_stats`.
 
     Returns:
-        FaradayPeaks: Peak intensity, Faraday depth and polarisation angles, with
-            the Faraday depth axis reduced away.
+        FaradayPeaks: With the Faraday depth axis reduced away.
     """
     phi_arr_radm2 = validate_phi_arr(complex_fdf_arr, phi_arr_radm2, axis)
     if not np.iscomplexobj(complex_fdf_arr):
@@ -908,11 +855,11 @@ def calc_faraday_peaks(
 
 def _debias_fdf_block(
     complex_fdf_arr: NDArray[np.complexfloating],
-    phi_arr_radm2: NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
     lam_sq_0_m2: float,
     axis: int,
     filter_size: int,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     n_phi = phi_arr_radm2.shape[0]
     phi_shape = [1] * complex_fdf_arr.ndim
     phi_shape[axis] = n_phi
@@ -968,63 +915,43 @@ def _debias_fdf_block(
     # Project Q + iU onto the filtered-angle direction (Mueller et al. 2017,
     # Eq. 9); |derotated| == |fdf|, so this is the debiased FDF amplitude
     return cast(
-        "NDArray[np.float64]",
+        "NDArray[np.floating]",
         derotated.imag * np.sin(theta_filt) + derotated.real * np.cos(theta_filt),
     )
 
 
 def debias_fdf(
     complex_fdf_arr: NDArray[np.complexfloating],
-    phi_arr_radm2: NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
     lam_sq_0_m2: float,
     axis: int = 0,
     filter_size: int = 5,
-) -> NDArray[np.float64]:
-    """Compute debiased polarised intensity amplitudes from a complex FDF cube.
+) -> NDArray[np.floating]:
+    """Debiased polarised intensity of a complex FDF cube.
 
-    Implements the polarisation de-biasing of Mueller, Beck & Krause (2017,
-    A&A 600, A63), adapted to Faraday depth cubes: the polarisation angle in
-    each Faraday depth plane is median-filtered over the spatial axes (via
-    its cos/sin components, dodging the angle wrap), and the observed Q + iU
-    is projected onto the filtered-angle direction,
-    `P* = U sin(theta_m) + Q cos(theta_m)`. Unlike `abs(fdf)`, the result is
-    noise-like (zero-mean Gaussian) in signal-free regions, at the cost of
-    allowing negative values. Summed over Faraday depth (e.g. by
-    `calc_faraday_moments`) the noise cancels instead of accumulating a
-    positive floor.
+    Mueller, Beck & Krause 2017 (A&A 600, A63) on Faraday depth planes: each
+    plane's angle is median-filtered spatially, and Q + iU is projected onto it,
+    `P* = U sin(theta_m) + Q cos(theta_m)`. Off source this is zero-mean noise
+    rather than `abs(fdf)`'s positive floor, so it can go negative.
 
-    The Mueller et al. method assumes the angle is smooth across the filter
-    box, which an FDF plane violates wherever RM varies: its angle is
-    `2 psi0 + 2 lam_sq_0 (RM - phi)`. That deterministic ramp is removed
-    first, by derotating each spectrum with a per-pixel peak Faraday depth
-    estimate (the amplitude-weighted centroid of the half-max region about
-    the peak), so only the intrinsic angle `2 psi0`, assumed spatially
-    smooth, is filtered.
-    Sightlines with multiple components at very different Faraday depths are
-    only derotated for the dominant peak; secondary components lose
-    `cos(2 lam_sq_0 dRM)` of amplitude in the projection.
+    The method needs a smooth angle across the filter box, which an FDF plane only
+    has once the `2 lam_sq_0 (RM - phi)` ramp is gone. Each spectrum is derotated
+    to its own peak first, so only the intrinsic angle is filtered. A secondary
+    component far from the peak in Faraday depth loses `cos(2 lam_sq_0 dRM)`.
 
-    Works on numpy or dask arrays (dask via `map_overlap` with a
-    `filter_size // 2` spatial halo; the Faraday depth axis must be a single
-    chunk, as produced by `rm_lite.tools_3d`).
+    Works on numpy or dask arrays; for dask the Faraday depth axis must be one chunk.
 
     Args:
         complex_fdf_arr (NDArray[np.complexfloating]): Complex FDF with at least
-            one spatial axis (2D or 3D).
-        phi_arr_radm2 (NDArray[np.float64]): Uniformly spaced Faraday depth
-            array in rad/m^2.
-        lam_sq_0_m2 (float): Reference wavelength^2 of the RM-synthesis
-            derotation (e.g. `RMSynth3DResults.lam_sq_0_m2`). Pass 0 to skip
-            the RM derotation (the original Mueller et al. method, valid only
-            for spatially smooth RM).
-        axis (int, optional): Faraday depth axis, excluded from the spatial
-            median filter (each Faraday depth plane is filtered
-            independently). Defaults to 0.
-        filter_size (int, optional): Odd spatial median filter box size in
-            pixels. Defaults to 5.
+            one spatial axis.
+        phi_arr_radm2 (NDArray[np.floating]): Uniformly spaced Faraday depths in rad/m^2.
+        lam_sq_0_m2 (float): Reference lambda^2 of the FDF. 0 skips the
+            derotation, as in the original method.
+        axis (int, optional): Faraday depth axis. Defaults to 0.
+        filter_size (int, optional): Odd median filter box in pixels. Defaults to 5.
 
     Returns:
-        NDArray[np.float64]: Debiased polarised intensity, same shape as the input.
+        NDArray[np.floating]: Debiased polarised intensity, shaped like the input.
     """
     if filter_size < 3 or filter_size % 2 == 0:
         msg = f"`filter_size` must be an odd integer >= 3. Got {filter_size}."
@@ -1056,7 +983,7 @@ def debias_fdf(
         halo = filter_size // 2
         depth = {dim: 0 if dim == axis else halo for dim in range(complex_fdf_arr.ndim)}
         return cast(
-            "NDArray[np.float64]",
+            "NDArray[np.floating]",
             complex_fdf_arr.map_overlap(
                 _debias_fdf_block,
                 depth=depth,
@@ -1095,12 +1022,7 @@ def _fractional_with_error(
     den: NDArray[np.floating],
     den_err: NDArray[np.floating],
 ) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
-    """Elementwise num/den with independent-error propagation.
-
-    Same closed form `uncertainties` uses, but in numpy so a degenerate model
-    (near-zero denominator, huge covariance) overflows to inf/nan instead of
-    raising OverflowError the way python floats do.
-    """
+    """`num / den` with independent errors, overflowing to inf rather than raising."""
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         frac = num / den
         err = np.sqrt((num_err / den) ** 2 + (num * den_err / den**2) ** 2)
@@ -1257,7 +1179,7 @@ def create_fractional_spectra(
     )
 
 
-T = TypeVar("T", float, NDArray[np.float64])
+T = TypeVar("T", float, NDArray[np.floating])
 
 
 def freq_to_lambda2(
@@ -1279,10 +1201,10 @@ def lambda2_to_freq(lambda_sq_m2: T) -> T:
     """Convert lambda^2 to frequency.
 
     Args:
-        lambda_sq_m2 (NDArray[np.float64]): Wavelength^2 in m^2
+        lambda_sq_m2 (NDArray[np.floating]): Wavelength^2 in m^2
 
     Returns:
-        NDArray[np.float64]: Frequency in Hz
+        NDArray[np.floating]: Frequency in Hz
     """
     speed_of_light_m_s = float(speed_of_light.value)
     return speed_of_light_m_s / np.sqrt(lambda_sq_m2)  # type: ignore[no-any-return]
@@ -1290,13 +1212,11 @@ def lambda2_to_freq(lambda_sq_m2: T) -> T:
 
 def compute_theoretical_noise(
     complex_pol_error: NDArray[np.complexfloating] | da.Array,
-    weight_arr: NDArray[np.float64] | da.Array,
+    weight_arr: NDArray[np.floating] | da.Array,
 ) -> TheoreticalNoise:
     """Theoretical FDF noise, reduced over channels only.
 
-    A per-channel weight gives one float; a per-pixel one gives an (ny, nx) map,
-    lazily if the weights are lazy. Reducing over the spatial axes too would
-    report a noise sqrt(ny*nx) too small for every pixel.
+    Per-channel weights give a float, per-pixel ones an (ny, nx) map.
     """
     weight_arr = zero_nonfinite(weight_arr)
     complex_pol_error_flagged = zero_nonfinite(complex_pol_error)
@@ -1321,13 +1241,13 @@ def compute_theoretical_noise(
 class RMSynthParams(NamedTuple):
     """Parameters for RM-synthesis calculation"""
 
-    lambda_sq_arr_m2: NDArray[np.float64]
+    lambda_sq_arr_m2: NDArray[np.floating]
     """ Wavelength^2 values in m^2 """
     lam_sq_0_m2: float
     """ Reference wavelength^2 value """
-    phi_arr_radm2: NDArray[np.float64]
+    phi_arr_radm2: NDArray[np.floating]
     """ Faraday depth values in rad/m^2 """
-    weight_arr: NDArray[np.float64]
+    weight_arr: NDArray[np.floating]
     """ Weight array """
     cell_m2: float = 0.0
     """ lambda^2 gridding cell, for re-deriving the grid weightings per chunk """
@@ -1336,17 +1256,17 @@ class RMSynthParams(NamedTuple):
 class SigmaAdd(NamedTuple):
     """Sigma_add complexity metrics"""
 
-    sigma_add: NDArray[np.float64]
+    sigma_add: NDArray[np.floating]
     """Sigma_add median value"""
-    sigma_add_plus: NDArray[np.float64]
+    sigma_add_plus: NDArray[np.floating]
     """Sigma_add 84.27th percentile"""
-    sigma_add_minus: NDArray[np.float64]
+    sigma_add_minus: NDArray[np.floating]
     """Sigma_add 15.72nd percentile"""
-    sigma_add_arr: NDArray[np.float64]
+    sigma_add_arr: NDArray[np.floating]
     """Array of additional noise values"""
-    pdf: NDArray[np.float64]
+    pdf: NDArray[np.floating]
     """PDF array of the additional noise term"""
-    cdf: NDArray[np.float64]
+    cdf: NDArray[np.floating]
     """CDF array of the additional noise term"""
 
 
@@ -1377,8 +1297,8 @@ class RMSFParams(NamedTuple):
 
 
 def compute_rmsf_params(
-    freq_arr_hz: NDArray[np.float64],
-    weight_arr: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
+    weight_arr: NDArray[np.floating],
 ) -> RMSFParams:
     lambda_sq_arr_m2 = freq_to_lambda2(freq_arr_hz)
     # lam_sq_0_m2 is the weighted mean of lambda^2 distribution (B&dB Eqn. 32)
@@ -1418,19 +1338,14 @@ def compute_rmsf_params(
 
 
 def _lambda_sq_density(
-    lambda_sq_arr_m2: NDArray[np.float64],
-    natural_weight_arr: NDArray[np.float64],
+    lambda_sq_arr_m2: NDArray[np.floating],
+    natural_weight_arr: NDArray[np.floating],
     cell_m2: float,
-) -> NDArray[np.float64]:
-    """Local lambda^2 sampling density on a virtual grid of cells width cell_m2:
-    the total natural weight in each channel's cell, over the cell width.
-    Channels sharing a cell share one density, so uniform_lsq (natural/density)
-    gives them equal weight and no single channel jumps within a cell; each
-    occupied cell then contributes equally (interferometric uniform weighting).
-    briggs blends it with the natural weight via robust. The density steps where
-    the true sampling density changes (gaps, channelisation changes); this is
-    correct inverse-density weighting, not aliasing. Flagged channels (zero
-    natural weight) get zero density."""
+) -> NDArray[np.floating]:
+    """Natural weight per lambda^2 cell of width `cell_m2`, over the cell width.
+
+    Channels in one cell share a density; flagged channels get zero.
+    """
     # Vectorised over pixels: the weight may be per-channel (n_freq,) or
     # per-pixel (n_freq, ny, nx), and each pixel gets its own occupancy, since
     # its own flagging decides which cells are occupied. lambda^2 is per-channel
@@ -1463,7 +1378,7 @@ def _lambda_sq_density(
 
 
 def error_from_weight(
-    weight_arr: NDArray[np.float64] | da.Array,
+    weight_arr: NDArray[np.floating] | da.Array,
 ) -> NDArray[np.complexfloating] | da.Array:
     """The complex Q/U error a weight implies, `1/sqrt(weight)`.
 
@@ -1484,7 +1399,7 @@ def error_from_weight(
     )
 
 
-def natural_weight(real_qu_error: NDArray[np.float64]) -> NDArray[np.float64]:
+def natural_weight(real_qu_error: NDArray[np.floating]) -> NDArray[np.floating]:
     """Natural (inverse-variance) weights, `1/error**2`.
 
     An error that is not finite and positive carries no information, so it
@@ -1526,16 +1441,14 @@ def natural_weight(real_qu_error: NDArray[np.float64]) -> NDArray[np.float64]:
 
 
 def uniform_lsq_weight(
-    lambda_sq_arr_m2: NDArray[np.float64],
-    natural_weight_arr: NDArray[np.float64],
+    lambda_sq_arr_m2: NDArray[np.floating],
+    natural_weight_arr: NDArray[np.floating],
     cell_m2: float,
-) -> NDArray[np.float64]:
-    """Uniform-in-lambda^2 weights: natural weights divided by the virtual-grid
-    lambda^2 sampling density, so each occupied cell contributes equally
-    regardless of how densely it is sampled, and channels sharing a cell get
-    equal weight. This is interferometric uniform weighting on the lambda^2 grid;
-    it narrows the RMSF main lobe. The density (and hence the weight) steps where
-    the true sampling density changes (gaps, channelisation)."""
+) -> NDArray[np.floating]:
+    """Natural weights over the lambda^2 density, so each occupied cell counts equally.
+
+    Uniform weighting on a lambda^2 grid. It narrows the RMSF main lobe.
+    """
     density = _lambda_sq_density(lambda_sq_arr_m2, natural_weight_arr, cell_m2)
     weight = np.zeros_like(natural_weight_arr)
     np.divide(natural_weight_arr, density, out=weight, where=density > 0)
@@ -1543,11 +1456,11 @@ def uniform_lsq_weight(
 
 
 def briggs_weight(
-    lambda_sq_arr_m2: NDArray[np.float64],
-    natural_weight_arr: NDArray[np.float64],
+    lambda_sq_arr_m2: NDArray[np.floating],
+    natural_weight_arr: NDArray[np.floating],
     robust: float,
     cell_m2: float,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Briggs robust weights interpolating natural (robust -> +inf) and
     uniform-in-lambda^2 (robust -> -inf). The `f^2` factor is normalised by the
     natural-weighted mean sampling density (CASA convention) so `robust` is
@@ -1565,7 +1478,7 @@ def briggs_weight(
             np.inf,
         )
         f_sq = (5.0 * 10.0**-robust) ** 2 / mean_density
-    weight: NDArray[np.float64] = np.where(
+    weight: NDArray[np.floating] = np.where(
         total_weight > 0, natural_weight_arr / (1.0 + density * f_sq), 0.0
     )
     return weight
@@ -1574,33 +1487,22 @@ def briggs_weight(
 def _match_channel_mask(
     mask: NDArray[np.bool_], target: NDArray[Any]
 ) -> NDArray[np.bool_]:
-    """Broadcast a per-channel boolean mask to align with `target`'s shape.
-
-    `mask` is 1D (per-channel) when it comes from a per-channel
-    `complex_pol_arr`, but `target` (natural_weight_arr / weight_arr) may be
-    3D (per-channel, per-pixel). Right-aligned broadcasting can't match a 1D
-    mask against a leading channel axis on its own -- reuse the same
-    reshape as `broadcast_over_channels`. If `mask` already matches
-    `target`'s shape (e.g. a genuinely per-pixel `complex_pol_arr`), leave it
-    unchanged.
-    """
+    """A per-channel mask reshaped to broadcast against `target`, or as is if it matches."""
     if mask.shape == target.shape:
         return mask
     return broadcast_over_channels(mask, target)
 
 
 def apply_weight_type(
-    lambda_sq_arr_m2: NDArray[np.float64],
-    real_qu_error: NDArray[np.float64],
+    lambda_sq_arr_m2: NDArray[np.floating],
+    real_qu_error: NDArray[np.floating],
     channel_mask: NDArray[np.bool_],
     fdf_options: FDFOptions,
     cell_m2: float,
-) -> NDArray[np.float64]:
-    """Q/U error -> RM-synthesis weights of the requested type, per pixel.
+) -> NDArray[np.floating]:
+    """RM-synthesis weights of the requested type from the Q/U error, per pixel.
 
-    `real_qu_error` is per-channel or per-pixel; the result takes its shape.
-    Separate from `compute_rmsynth_params` so a chunk can weight its own pixels:
-    the grid weightings bin lambda^2 into cells, costing memory per pixel.
+    Kept apart from `compute_rmsynth_params` so each chunk weights its own pixels.
     """
     # Zero flagged channels before the density-based weights so they do not
     # inflate their neighbours' sampling density.
@@ -1612,7 +1514,7 @@ def apply_weight_type(
     # axes beyond the channel axis.
     lambda_sq_arr_m2_b = broadcast_over_channels(lambda_sq_arr_m2, natural_weight_arr)
 
-    weight_arr: NDArray[np.float64]
+    weight_arr: NDArray[np.floating]
     match fdf_options.weight_type:
         case "variance" | "natural":
             weight_arr = natural_weight_arr
@@ -1636,15 +1538,15 @@ def apply_weight_type(
 
 
 def stokes_i_template(
-    freq_arr_hz: NDArray[np.float64], alpha: float
-) -> NDArray[np.float64]:
+    freq_arr_hz: NDArray[np.floating], alpha: float
+) -> NDArray[np.floating]:
     """Field-wide Stokes I spectrum `nu**alpha`, 1 at the band's log-centre."""
     centre = np.exp(np.nanmean(np.log(freq_arr_hz)))
     return np.asarray((freq_arr_hz / centre) ** alpha, dtype=np.float64)
 
 
 def weighted_lam_sq_0(
-    weight_arr: NDArray[np.float64], lambda_sq_arr_m2: NDArray[np.float64]
+    weight_arr: NDArray[np.floating], lambda_sq_arr_m2: NDArray[np.floating]
 ) -> float:
     """Weighted mean of lambda^2 over every axis given, B&dB 2005 eq. 32.
 
@@ -1658,8 +1560,8 @@ def weighted_lam_sq_0(
 
 
 def lam_sq_0_per_pixel(
-    weight_arr: NDArray[np.float64], lambda_sq_arr_m2: NDArray[np.float64]
-) -> NDArray[np.float64]:
+    weight_arr: NDArray[np.floating], lambda_sq_arr_m2: NDArray[np.floating]
+) -> NDArray[np.floating]:
     """B&dB eq. 32 per pixel, reducing over channels only.
 
     Pixels that weight or flag the channels differently each have their own.
@@ -1667,23 +1569,21 @@ def lam_sq_0_per_pixel(
     lambda_sq_b = broadcast_over_channels(lambda_sq_arr_m2, weight_arr)
     with np.errstate(divide="ignore", invalid="ignore"):
         return cast(
-            "NDArray[np.float64]",
+            "NDArray[np.floating]",
             np.nansum(weight_arr * lambda_sq_b, axis=0) / np.nansum(weight_arr, axis=0),
         )
 
 
 def derotate_to(
     fdf: NDArray[np.complexfloating],
-    phi_arr_radm2: NDArray[np.float64],
-    from_lam_sq_0_m2: float | NDArray[np.float64],
-    to_lam_sq_0_m2: float | NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
+    from_lam_sq_0_m2: float | NDArray[np.floating],
+    to_lam_sq_0_m2: float | NDArray[np.floating],
 ) -> NDArray[np.complexfloating]:
     """Move an FDF or RMSF between reference lambda^2 values.
 
-    B&dB eq. 25 is a shift theorem, so this is an exact phase ramp: amplitudes
-    are untouched and it inverts itself. Either reference may be a per-pixel map.
-    Not valid on a *restored* CLEAN cube, whose real restoring beam does not
-    commute with the ramp.
+    An exact phase ramp (Brentjens & de Bruyn 2005, eq. 25), so amplitudes are
+    untouched. Either reference may be a map. Not valid on a restored CLEAN cube.
     """
     shift = np.asarray(to_lam_sq_0_m2) - np.asarray(from_lam_sq_0_m2)
     phi_b = broadcast_over_channels(phi_arr_radm2, fdf)
@@ -1696,18 +1596,16 @@ def derotate_to(
 class PhiGrid(NamedTuple):
     """The Faraday depth grid a set of frequencies and options imply."""
 
-    lambda_sq_arr_m2: NDArray[np.float64]
+    lambda_sq_arr_m2: NDArray[np.floating]
     """Channel wavelength^2 in m^2."""
-    phi_arr_radm2: NDArray[np.float64]
+    phi_arr_radm2: NDArray[np.floating]
     """Faraday depths in rad/m^2."""
     cell_m2: float
-    """lambda^2 gridding cell, capping the per-channel spacing for the
-    lambda^2-based weights so large gaps do not hand runaway weight to
-    gap-edge channels."""
+    """lambda^2 cell capping channel spacing for lambda^2 weights"""
 
 
 def compute_phi_grid(
-    freq_arr_hz: NDArray[np.float64], fdf_options: FDFOptions
+    freq_arr_hz: NDArray[np.floating], fdf_options: FDFOptions
 ) -> PhiGrid:
     """The Faraday depth grid, from the frequencies and options alone.
 
@@ -1747,7 +1645,7 @@ def compute_phi_grid(
 
 
 def compute_rmsynth_params(
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     complex_pol_arr: NDArray[np.complexfloating],
     complex_pol_error: NDArray[np.complexfloating],
     fdf_options: FDFOptions,
@@ -1755,10 +1653,10 @@ def compute_rmsynth_params(
     """Calculate the parameters for RM-synthesis.
 
     Args:
-        freq_arr_hz (NDArray[np.float64]): Frequency array in Hz
-        pol_arr (NDArray[np.complexfloating]): Complex polarisation array
-        real_qu_error (NDArray[np.float64  |  np.float32]): Error in Stokes Q and U (real)
-        fdf_options (FDFOptions): Options for RM-synthesis
+        freq_arr_hz (NDArray[np.floating]): Frequencies in Hz.
+        complex_pol_arr (NDArray[np.complexfloating]): Q + iU.
+        complex_pol_error (NDArray[np.complexfloating]): Q + iU errors.
+        fdf_options (FDFOptions): Options for RM-synthesis.
 
     Raises:
         ValueError: If d_phi_radm2 is not provided and n_samples is None.
@@ -1810,7 +1708,7 @@ def compute_rmsynth_params(
 def make_phi_arr(
     phi_max_radm2: float,
     d_phi_radm2: float,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Construct a Faraday depth array.
 
     Args:
@@ -1818,7 +1716,7 @@ def make_phi_arr(
         d_phi_radm2 (float): Spacing in Faraday depth in rad/m^2
 
     Returns:
-        NDArray[np.float64]: Faraday depth array in rad/m^2
+        NDArray[np.floating]: Faraday depth array in rad/m^2
     """
     # Faraday depth sampling. Zero always centred on middle channel
     n_chan_rm = int(np.round(abs((phi_max_radm2 - 0.0) / d_phi_radm2)) * 2.0 + 1.0)
@@ -1829,8 +1727,8 @@ def make_phi_arr(
 
 
 def make_double_phi_arr(
-    phi_arr_radm2: NDArray[np.float64],
-) -> NDArray[np.float64]:
+    phi_arr_radm2: NDArray[np.floating],
+) -> NDArray[np.floating]:
     d_phi = phi_arr_radm2[1] - phi_arr_radm2[0]
     phi_max_radm2 = np.max(np.abs(phi_arr_radm2))
     return make_phi_arr(
@@ -1840,12 +1738,12 @@ def make_double_phi_arr(
 
 
 def get_fwhm_rmsf(
-    lambda_sq_arr_m2: NDArray[np.float64],
+    lambda_sq_arr_m2: NDArray[np.floating],
 ) -> FWHM:
     """Calculate the FWHM of the RMSF.
 
     Args:
-        lambda_sq_arr_m2 (NDArray[np.float64]): Wavelength^2 values in m^2
+        lambda_sq_arr_m2 (NDArray[np.floating]): Wavelength^2 values in m^2
         super_resolution (bool, optional): Use Cotton+Rudnick superresolution. Defaults to False.
 
     Returns:
@@ -1871,9 +1769,9 @@ def get_fwhm_rmsf(
 
 def rmsynth_nufft(
     complex_pol_arr: NDArray[np.complexfloating],
-    lambda_sq_arr_m2: NDArray[np.float64],
-    phi_arr_radm2: NDArray[np.float64],
-    weight_arr: NDArray[np.float64],
+    lambda_sq_arr_m2: NDArray[np.floating],
+    phi_arr_radm2: NDArray[np.floating],
+    weight_arr: NDArray[np.floating],
     lam_sq_0_m2: float,
     nthreads: int = 0,
 ) -> NDArray[np.complexfloating]:
@@ -1881,9 +1779,9 @@ def rmsynth_nufft(
 
     Args:
         complex_pol_arr (NDArray[np.complexfloating]): Complex polarisation values (Q + iU)
-        lambda_sq_arr_m2 (NDArray[np.float64]): Wavelength^2 values in m^2
-        phi_arr_radm2 (NDArray[np.float64]): Faraday depth values in rad/m^2
-        weight_arr (NDArray[np.float64]): Weight array. 1D (per-channel) if
+        lambda_sq_arr_m2 (NDArray[np.floating]): Wavelength^2 values in m^2
+        phi_arr_radm2 (NDArray[np.floating]): Faraday depth values in rad/m^2
+        weight_arr (NDArray[np.floating]): Weight array. 1D (per-channel) if
             shared by every pixel, or 3D (matching complex_pol_arr's shape)
             if weights vary spectrally per pixel.
         lam_sq_0_m2 (Optional[float], optional): Reference wavelength^2 in m^2. Defaults to None.
@@ -1898,7 +1796,7 @@ def rmsynth_nufft(
         ValueError: If the data depth does not match the lambda^2 vector.
 
     Returns:
-        NDArray[np.float64]: Dirty Faraday dispersion function cube
+        NDArray[np.floating]: Dirty Faraday dispersion function cube
     """
     tick = time.time()
     msg = f"Running RM-synthesis using the NUFFTs over {len(phi_arr_radm2)} Faraday depth channels."
@@ -2031,8 +1929,8 @@ def rmsynth_nufft(
 
 def inverse_rmsynth_nufft(
     complex_fdf_arr: NDArray[np.complexfloating],
-    lambda_sq_arr_m2: NDArray[np.float64],
-    phi_arr_radm2: NDArray[np.float64],
+    lambda_sq_arr_m2: NDArray[np.floating],
+    phi_arr_radm2: NDArray[np.floating],
     lam_sq_0_m2: float,
     nthreads: int = 0,
 ) -> NDArray[np.complexfloating]:
@@ -2040,8 +1938,8 @@ def inverse_rmsynth_nufft(
 
     Args:
         complex_fdf_arr (NDArray[np.complexfloating]): Complex polarisation array in Faraday depth space
-        lambda_sq_arr_m2 (NDArray[np.float64]): Wavelength^2 values in m^2
-        phi_arr_radm2 (NDArray[np.float64]): Faraday depth values in rad/m^2
+        lambda_sq_arr_m2 (NDArray[np.floating]): Wavelength^2 values in m^2
+        phi_arr_radm2 (NDArray[np.floating]): Faraday depth values in rad/m^2
         lam_sq_0_m2 (float): Reference wavelength^2 value
         nthreads (int, optional): finufft OpenMP threads. 0 uses finufft's default
             (all cores). Defaults to 0.
@@ -2052,7 +1950,7 @@ def inverse_rmsynth_nufft(
         ValueError: If the data depth does not match the lambda^2 vector.
 
     Returns:
-        NDArray[np.float64]: Complex polarisation array in wavelength^2 space
+        NDArray[np.floating]: Complex polarisation array in wavelength^2 space
     """
 
     checks: list[tuple[bool, str]] = [
@@ -2095,9 +1993,9 @@ def inverse_rmsynth_nufft(
 
 
 def get_rmsf_nufft(
-    lambda_sq_arr_m2: NDArray[np.float64],
-    phi_arr_radm2: NDArray[np.float64],
-    weight_arr: NDArray[np.float64],
+    lambda_sq_arr_m2: NDArray[np.floating],
+    phi_arr_radm2: NDArray[np.floating],
+    weight_arr: NDArray[np.floating],
     lam_sq_0_m2: float,
     mask_arr: NDArray[np.bool_] | None = None,
     do_fit_rmsf: bool = False,
@@ -2109,15 +2007,15 @@ def get_rmsf_nufft(
     """Compute the RMSF for a given set of lambda^2 values.
 
     Args:
-        lambda_sq_arr_m2 (NDArray[np.float64]): Wavelength^2 values in m^2
-        phi_arr_radm2 (NDArray[np.float64]): Faraday depth values in rad/m^2
-        weight_arr (NDArray[np.float64]): Weight array. 1D (per-channel) if
+        lambda_sq_arr_m2 (NDArray[np.floating]): Wavelength^2 values in m^2
+        phi_arr_radm2 (NDArray[np.floating]): Faraday depth values in rad/m^2
+        weight_arr (NDArray[np.floating]): Weight array. 1D (per-channel) if
             every pixel shares the same weighting, or 3D (channel, y, x) if
             weights vary spectrally per pixel (e.g. per-pixel noise
             estimates).
         lam_sq_0_m2 (float): Reference wavelength^2 value
         super_resolution (bool, optional): Use superresolution. Defaults to False.
-        mask_arr (Optional[NDArray[np.float64]], optional): Mask array. Defaults to None.
+        mask_arr (Optional[NDArray[np.floating]], optional): Mask array. Defaults to None.
         do_fit_rmsf (bool, optional): Fit the RMSF with a Gaussian. Defaults to False.
         do_fit_rmsf_real (bool, optional): Fit the *real* part of the. Defaults to False.
         rmsf_fitting_size (float, optional): Fit window in analytic FWHMs, cut at
@@ -2218,7 +2116,7 @@ def get_rmsf_nufft(
 
     # If full planes are flagged then set corresponding weights to zero. This
     # check is relative to the mask's own pixel count (1 if spatially
-    # uniform), not the true `num_pixels` -- a uniform mask flagging a
+    # uniform), not the true `num_pixels`: a uniform mask flagging a
     # channel means it's flagged for every real pixel, by definition.
     plane_has_data = np.sum(mask_arr, axis=1) != mask_arr.shape[-1]
     weight_arr = weight_arr * plane_has_data[:, np.newaxis]
@@ -2227,14 +2125,14 @@ def get_rmsf_nufft(
     # weights the channels it keeps, so pixels can only share one RMSF if
     # both the flagging and the weighting are uniform across pixels. Real
     # per-channel flagging with per-channel (not per-pixel) weights is the
-    # common case, so this stays O(1) in pixel count then -- bit-identical at
+    # common case, so this stays O(1) in pixel count then: bit-identical at
     # nthreads=1 (what the dask path uses), and at finufft's default thread
     # count within a few ulp, since it splits a multithreaded type-3
     # differently for one transform than for a batch.
     #
     # Both tests are one pass over their array and are exact. A chunk with
     # any per-pixel variation in either mask or weight fails and takes the
-    # per-pixel path, so correctness never rests on `reuse_rmsf` -- the flag
+    # per-pixel path, so correctness never rests on `reuse_rmsf`. The flag
     # can only decline a saving that is already known to be safe.
     mask_uniform = bool(np.array_equal(mask_arr.all(axis=1), mask_arr.any(axis=1)))
     weight_uniform = weight_arr.shape[-1] == 1 or bool(
@@ -2325,7 +2223,7 @@ def get_rmsf_nufft(
     fwhm_rmsf_arr = np.squeeze(fwhm_rmsf_arr)
     fit_status_arr = np.squeeze(fit_status_arr)
 
-    # Restore if 3D shape -- either the mask or the weight array (or both)
+    # Restore if 3D shape: either the mask or the weight array (or both)
     # carried the original spatial grid.
     if old_data_shape is not None:
         rmsf_cube = np.reshape(
@@ -2349,12 +2247,7 @@ def get_rmsf_nufft(
 def frame_with_schema(
     schema: pl.Schema, dtype: np.typing.DTypeLike, data: Mapping[str, Any]
 ) -> pl.DataFrame:
-    """A result table matching `schema`, its float columns at the input's precision.
-
-    Values reaching a table come from a mix of sources, some of which stay in
-    double precision whatever the input was, so they are cast to the column type
-    rather than being trusted to arrive with it.
-    """
+    """A table matching `schema`, its float columns at the precision of `dtype`."""
     float_type = pl.Float32 if real_dtype(dtype) == np.float32 else pl.Float64
     target = pl.Schema(
         {
@@ -2413,7 +2306,6 @@ fdf_params_schema = pl.Schema(
         "moment_threshold_snr": pl.Float64,
     }
 )
-fdf_params_schema_df = fdf_params_schema.to_frame(eager=True)
 
 # Measured on the Q/U data rather than an FDF, so they sit apart from
 # `fdf_params_schema` and RM-CLEAN carries them over from RM-synthesis.
@@ -2428,33 +2320,23 @@ sigma_add_schema = pl.Schema(
 
 def get_fdf_parameters(
     fdf_arr: NDArray[np.complexfloating],
-    phi_arr_radm2: NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
     fwhm_rmsf_radm2: float,
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     complex_pol_arr: NDArray[np.complexfloating],
-    lambda_sq_arr_m2: NDArray[np.float64],
-    lam_sq_0_m2: float | NDArray[np.float64],
-    stokes_i_reference_flux: float | NDArray[np.float64],
+    lambda_sq_arr_m2: NDArray[np.floating],
+    lam_sq_0_m2: float | NDArray[np.floating],
+    stokes_i_reference_flux: float | NDArray[np.floating],
     theoretical_noise: TheoreticalNoise,
     fit_function: Literal["log", "linear"],
     bias_correction_snr: float = 5.0,
     moment_threshold_snr: float = 5.0,
 ) -> pl.DataFrame:
-    """
-    Measure standard parameters from a complex Faraday Dispersion Function.
-    Currently this function assumes that the noise levels in the Stokes Q
-    and U spectra are the same.
-    Returns a dictionary containing measured parameters.
+    """Measure the standard parameters of one FDF or a stack of them.
 
-    Faraday moments (see `calc_faraday_moments`) are computed with amplitudes
-    below `moment_threshold_snr` times the theoretical FDF noise excluded.
-    `mom0_debias` removes the noise's own contribution. `pi_lam_sq_0` sums the
-    complex FDF rather than its amplitude, giving the polarised intensity at
-    `lam_sq_0_m2`.
-
-    One row per spectrum: `fdf_arr` is one FDF or a stack of them, shape
-    (n_spec, n_phi), and `lam_sq_0_m2`, `stokes_i_reference_flux` and the
-    noise are one value or one per spectrum.
+    One row per spectrum, `fdf_arr` being (n_phi,) or (n_spec, n_phi). Assumes
+    equal noise in Q and U. Moments leave out amplitudes below
+    `moment_threshold_snr` times the theoretical noise.
     """
     fdf_2d = np.atleast_2d(fdf_arr)
     n_spec, n_phi = fdf_2d.shape
@@ -2619,19 +2501,19 @@ def get_fdf_parameters(
 
 
 def cdf_percentile(
-    values: NDArray[np.float64], cdf: NDArray[np.float64], q: float = 50.0
-) -> NDArray[np.float64]:
+    values: NDArray[np.floating], cdf: NDArray[np.floating], q: float = 50.0
+) -> NDArray[np.floating]:
     """Return the value at a given percentile of a cumulative distribution function
 
     `np.interp` along the last axis, for each spectrum at once.
 
     Args:
-        values (NDArray[np.float64]): Array of values
-        cdf (NDArray[np.float64]): Cumulative distribution function
+        values (NDArray[np.floating]): Array of values
+        cdf (NDArray[np.floating]): Cumulative distribution function
         q (float, optional): Percentile. Defaults to 50.0.
 
     Returns:
-        NDArray[np.float64]: Interpolated value at the given percentile
+        NDArray[np.floating]: Interpolated value at the given percentile
     """
     target = q / 100.0
     upper = np.clip(np.sum(cdf < target, axis=-1, keepdims=True), 1, cdf.shape[-1] - 1)
@@ -2641,7 +2523,7 @@ def cdf_percentile(
     val_hi = np.take_along_axis(values, upper, axis=-1)
     step = np.where(cdf_hi > cdf_lo, cdf_hi - cdf_lo, 1.0)
     frac = np.clip((target - cdf_lo) / step, 0.0, 1.0)
-    result: NDArray[np.float64] = (val_lo + frac * (val_hi - val_lo))[..., 0]
+    result: NDArray[np.floating] = (val_lo + frac * (val_hi - val_lo))[..., 0]
     return result
 
 
@@ -2650,13 +2532,9 @@ def calculate_sigma_add(
 ) -> SigmaAdd:
     """Posterior of the excess scatter in error-normalised residuals.
 
-    Van Eck et al. 2026 (arXiv:2601.20092) eq. 15 with zero mean and
-    sigma_total^2 = 1 + sigma_add^2 (eq. 14 at unit noise), times the Jeffreys
-    prior 1/sigma_add (eq. 16), on the grid of RM-Tools'
-    `RMutils/util_RM.py::calc_sigma_add`. At unit noise every channel has the
-    same sigma_total, so the sums over channels reduce to sum(y^2) and the
-    number of channels, and NaN channels are left out of both. One posterior
-    per spectrum, along the last axis.
+    Van Eck et al. 2026 (arXiv:2601.20092) eqs. 14-16 with a Jeffreys prior, on
+    the grid RM-Tools' `calc_sigma_add` uses. NaN channels are left out. One
+    posterior per spectrum, along the last axis.
     """
     y = np.asarray(norm_resid, dtype=np.float64)
     with warnings.catch_warnings():
@@ -2690,20 +2568,17 @@ def calculate_sigma_add(
 
 
 def measure_qu_complexity(
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     complex_pol_arr: NDArray[np.complexfloating],
     complex_pol_error: NDArray[np.complexfloating],
-    frac_pol: float | NDArray[np.float64],
-    psi0_deg: float | NDArray[np.float64],
-    rm_radm2: float | NDArray[np.float64],
+    frac_pol: float | NDArray[np.floating],
+    psi0_deg: float | NDArray[np.floating],
+    rm_radm2: float | NDArray[np.floating],
 ) -> StokesSigmaAdd:
-    """Excess q and u scatter about a Faraday-thin model, sigma_add.
+    """Excess Q and U scatter about a Faraday-thin model, sigma_add.
 
-    Van Eck et al. 2026 (arXiv:2601.20092) sec. 3.6.1, as RM-Tools'
-    `RMutils/util_RM.py::measure_qu_complexity`. Channels lie along the last
-    axis of `complex_pol_arr` and `complex_pol_error`, and `frac_pol`,
-    `psi0_deg` and `rm_radm2` hold one value per spectrum, shaped as the
-    leading axes, so a batch of spectra is measured at once.
+    Van Eck et al. 2026 (arXiv:2601.20092) sec. 3.6.1, as in RM-Tools. Channels
+    lie along the last axis; the model parameters hold one value per spectrum.
     """
     simple_model = faraday_simple_spectrum(
         lambda_sq_arr_m2=freq_to_lambda2(freq_arr_hz),
@@ -2723,7 +2598,7 @@ def measure_qu_complexity(
 
 
 def measure_fdf_complexity(
-    phi_arr_radm2: NDArray[np.float64], complex_fdf_arr: NDArray[np.complexfloating]
+    phi_arr_radm2: NDArray[np.floating], complex_fdf_arr: NDArray[np.complexfloating]
 ) -> float:
     # Second moment of clean component spectrum
     return calc_mom2_fdf(complex_fdf_arr=complex_fdf_arr, phi_arr_radm2=phi_arr_radm2)

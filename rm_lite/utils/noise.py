@@ -13,7 +13,7 @@ from numpy.typing import NDArray
 from rm_lite.utils.logging import logger
 
 
-def mad_std_on_chan_block(block: NDArray[np.float64]) -> NDArray[np.float64]:
+def mad_std_on_chan_block(block: NDArray[np.floating]) -> NDArray[np.floating]:
     """MAD std of each channel plane in a (n_chan, ny, nx) block."""
     # One plane at a time rather than one `mad_std(..., axis=1)` over the whole
     # block: `nanmedian` copies its input, so the vectorised form peaked at
@@ -23,13 +23,10 @@ def mad_std_on_chan_block(block: NDArray[np.float64]) -> NDArray[np.float64]:
 
 
 def da_channel_mad(cube: da.Array) -> da.Array:
-    """Lazy per-channel MAD std over every spatial pixel of a cube.
+    """Lazy per-channel MAD std over every pixel of a cube, (n_freq,).
 
-    Returns one value per channel, shape (n_freq,). Needs every pixel of a
-    channel in one block (a robust median can't be combined incrementally
-    across separate spatial chunks), so a spatially chunked cube has to be
-    gathered first. Not computed, so several cubes can be reduced in one
-    `compute` call.
+    A median cannot be combined across spatial chunks, so each channel plane must
+    be one block, and spatially chunked cubes are gathered first.
     """
     if len(cube.chunks[1]) > 1 or len(cube.chunks[2]) > 1:
         # The rechunk is all-to-all: every input block feeds every output
@@ -51,21 +48,16 @@ def da_channel_mad(cube: da.Array) -> da.Array:
     )
 
 
-def estimate_single_stokes_channel_noise(stokes_i: da.Array) -> NDArray[np.float64]:
-    """Robust per-channel noise from a single Stokes I cube.
+def estimate_single_stokes_channel_noise(stokes_i: da.Array) -> NDArray[np.floating]:
+    """Robust per-channel noise of one cube, as `estimate_channel_noise_mad`.
 
-    Same MAD-based per-channel estimator as `estimate_channel_noise_mad`, but
-    for one cube (no Q/U combination). Useful as the `stokes_i_error` fed to
-    `rm_lite.tools_3d.rmsynth.rmsynth_3d`'s per-pixel Stokes I fit when the I
-    cube carries no separate error cube.
+    Useful as `rmsynth_3d`'s `stokes_i_error` when there is no Stokes I error cube.
 
     Args:
-        stokes_i (da.Array): Stokes I dask array, shape (n_freq, ny, nx),
-            chunked along frequency, see `estimate_channel_noise_mad`.
+        stokes_i (da.Array): Stokes I, (n_freq, ny, nx), chunked in frequency.
 
     Returns:
-        NDArray[np.float64]: Per-channel noise estimate, shape (n_freq,). A
-        plain numpy array, not lazy.
+        NDArray[np.floating]: Noise per channel, (n_freq,), computed.
     """
     tick = time.time()
     (noise,) = compute(da_channel_mad(stokes_i))
@@ -77,36 +69,20 @@ def estimate_single_stokes_channel_noise(stokes_i: da.Array) -> NDArray[np.float
 def estimate_channel_noise_mad(
     stokes_q: da.Array,
     stokes_u: da.Array,
-) -> NDArray[np.float64]:
-    """Robust per-channel noise from Stokes Q/U cubes, for auto-masking/thresholding.
+) -> NDArray[np.floating]:
+    """Robust per-channel noise from Stokes Q/U cubes.
 
-    Computes `astropy.stats.mad_std` over every spatial pixel in each channel
-    plane, then combines the Q and U estimates the same way
-    `rm_lite.utils.synthesis.compute_rmsynth_params` combines a per-channel
-    complex error into `real_qu_error` (`abs(real + imag) / 2`).
-
-    Needs each channel's full spatial plane in one block: a robust statistic
-    like the median can't be combined incrementally across separate spatial
-    chunks the way a sum or mean can. Pass cubes chunked along frequency, not
-    spatially chunked ones as used for RM-synth/CLEAN: gathering those costs
-    one whole cube in a single task, and is warned about rather than done
-    silently.
-
-    The per-channel noise this returns can be turned into a weight array
-    (`weight_arr = 1 / noise**2`) for `rm_lite.tools_3d.rmsynth.rmsynth_3d`,
-    and from there `rm_lite.utils.synthesis.compute_theoretical_noise` gives
-    the FDF-domain noise used to set `rm_lite.tools_3d.rmclean.run_rmclean`'s
-    `mask`/`threshold` (mirroring the 1D `run_rmclean_from_synth` auto-mask/
-    auto-threshold convention).
+    `astropy.stats.mad_std` over each channel plane, Q and U combined as
+    `compute_rmsynth_params` does. Pass cubes chunked in frequency: spatially
+    chunked ones are gathered into one task, with a warning. `1 / noise**2` is a
+    weight array for `rmsynth_3d`.
 
     Args:
-        stokes_q (da.Array): Stokes Q dask array, shape (n_freq, ny, nx),
-            chunked along frequency.
-        stokes_u (da.Array): Stokes U dask array, same shape as `stokes_q`.
+        stokes_q (da.Array): Stokes Q, (n_freq, ny, nx), chunked in frequency.
+        stokes_u (da.Array): Stokes U, shaped like `stokes_q`.
 
     Returns:
-        NDArray[np.float64]: Per-channel noise estimate, shape (n_freq,). A
-        plain numpy array, not lazy; computed once, explicitly, here.
+        NDArray[np.floating]: Noise per channel, (n_freq,), computed.
     """
     if stokes_q.shape != stokes_u.shape:
         msg = f"Stokes Q and U must have the same shape. Got {stokes_q.shape} and {stokes_u.shape}."
@@ -117,5 +93,5 @@ def estimate_channel_noise_mad(
     q_noise, u_noise = compute(da_channel_mad(stokes_q), da_channel_mad(stokes_u))
     tock = time.time()
     logger.info(f"Per-channel noise estimation completed in {tock - tick:.3g} seconds.")
-    noise: NDArray[np.float64] = np.abs(q_noise + u_noise) / 2.0
+    noise: NDArray[np.floating] = np.abs(q_noise + u_noise) / 2.0
     return noise

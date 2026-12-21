@@ -66,127 +66,65 @@ if TYPE_CHECKING:
     from astropy.io import fits
     from dafits.chunks import ChunkSpec
 
-DEFAULT_TARGET_CHUNK_MB = 256
-
 
 class RMSynth3DResults(NamedTuple):
     """Results of chunked 3D RM-synthesis."""
 
     fdf_dirty_cube: da.Array
-    """Dirty FDF cube, lazy dask array of shape (n_phi, ny, nx)."""
+    """Dirty FDF, lazy, (n_phi, ny, nx)"""
     rmsf_arr: NDArray[np.complexfloating]
-    """The RMSF every pixel shares, shape (n_phi_double,), built from the
-    per-channel weights. A pixel's RMSF depends only on which channels it has
-    flagged, and flagging is per-channel rather than per-pixel, so one spectrum
-    describes the whole cube. Per-pixel blanking that `weight_arr` does not carry
-    is the exception: `per_pixel_rmsf=True` gets the exact cube for that."""
-    phi_arr_radm2: NDArray[np.float64]
-    """Faraday depth values in rad/m^2."""
-    phi_double_arr_radm2: NDArray[np.float64]
-    """Double-length Faraday depth values in rad/m^2, for the RMSF."""
+    """RMSF shared by every pixel, (n_phi_double,)"""
+    phi_arr_radm2: NDArray[np.floating]
+    """Faraday depths in rad/m^2"""
+    phi_double_arr_radm2: NDArray[np.floating]
+    """Faraday depths of the RMSF in rad/m^2"""
     fwhm_rmsf_radm2: float
-    """RMSF FWHM, one value for the cube: analytic, or fitted to `rmsf_arr` with
-    `do_fit_rmsf`."""
-    lambda_sq_arr_m2: NDArray[np.float64]
-    """Channel wavelength^2 values in m^2."""
+    """RMSF FWHM in rad/m^2, analytic or fitted with `do_fit_rmsf`"""
+    lambda_sq_arr_m2: NDArray[np.floating]
+    """Channel lambda^2 in m^2"""
     lam_sq_0_m2: float
-    """Reference wavelength^2 in m^2 the FDF is derotated to. With
-    `lam_sq_0_m2="per_pixel"` this is the cube-wide value, a common reference to
-    move to via `lam_sq_0_map`; the per-pixel references actually used are in
-    that map."""
+    """Reference lambda^2 in m^2; the cube-wide value when per-pixel"""
     lam_sq_0_map: da.Array
-    """Per-pixel reference wavelength^2, shape (ny, nx), lazy. Constant at
-    `lam_sq_0_m2` unless `lam_sq_0_m2="per_pixel"`. Returned in every mode: it is
-    what lets an FDF be moved between references afterwards
-    (`rm_lite.utils.synthesis.derotate_to`, Brentjens & de Bruyn 2005 eq. 33)."""
+    """Reference lambda^2 each pixel was derotated to, (ny, nx)"""
     theoretical_noise: TheoreticalNoise
-    """Theoretical FDF-domain noise, a lazy per-pixel map: it follows the weights
-    each pixel's FDF is really normalised by, so a pixel the band only partly
-    covers gets the noise it actually has (see `noise_weights`). Uniform only
-    where every pixel shares both its weights and its flagging."""
+    """Theoretical FDF noise, a lazy per-pixel map"""
     stokes_i_model_cube: da.Array | None = None
-    """Per-pixel Stokes I model cube, lazy, shape (n_freq, ny, nx). None unless a
-    Stokes I cube or model was supplied to `rmsynth_3d`."""
+    """Stokes I model, (n_freq, ny, nx); None without Stokes I"""
     stokes_i_model_error_cube: da.Array | None = None
-    """Per-pixel Stokes I model 1-sigma error cube, shape (n_freq, ny, nx). None
-    unless `model_error` is set (computed in the same per-pixel fit pass)."""
+    """1-sigma error on the Stokes I model; None without `model_error`"""
     stokes_i_ref_flux_map: da.Array | None = None
-    """Stokes I model at the reference frequency (`lambda2_to_freq(lam_sq_0_m2)`),
-    shape (ny, nx). This is the factor the fractional FDF was multiplied by to
-    reach flux units. A 2D map, like the moment maps. NaN where a pixel was not
-    fitted, so nothing divides by a mean of noise. None unless a Stokes I cube or
-    model was supplied."""
+    """Stokes I model at the reference frequency, (ny, nx); NaN where unfitted"""
     stokes_i_alpha_map: da.Array | None = None
-    """Stokes I spectral index (d ln I / d ln nu) at the reference frequency,
-    shape (ny, nx). A 2D map, like the moment maps. NaN where a pixel was not
-    fitted (below the SNR cut). None unless a Stokes I cube or model was
-    supplied."""
+    """Stokes I spectral index at the reference frequency, (ny, nx)"""
     stokes_i_alpha_error_map: da.Array | None = None
-    """Per-pixel 1-sigma uncertainty on `stokes_i_alpha_map`, shape (ny, nx),
-    propagated from the fit covariance as `stokes_i_model_error_cube` is. None
-    unless `model_error` is set and a Stokes I cube was fitted (a supplied model
-    has no covariance, so no alpha error). NaN where a pixel was not fitted."""
+    """1-sigma error on `stokes_i_alpha_map`; None without `model_error` and a fit"""
     stokes_i_model_order_map: da.Array | None = None
-    """Per-pixel fitted polynomial order of the Stokes I model (`len(popt) - 1`),
-    shape (ny, nx). With a negative `fit_order` this is the AIC-chosen order per
-    pixel; with a fixed order it is uniform on fitted pixels. NaN where a pixel
-    was not fitted (below the SNR cut or an unusable model). None unless a Stokes I
-    cube was fitted (a supplied model has no fitted order)."""
+    """Fitted Stokes I polynomial order, (ny, nx); None for a supplied model"""
     stokes_i_coeff_cube: da.Array | None = None
-    """Fitted Stokes I model terms, shape (n_coeff, ny, nx) with
-    `n_coeff = abs(fit_order) + 1`, in `popt` order and named plane by plane in
-    `stokes_i_coeff_names`. Together with `stokes_i_ref_freq_hz` these are the
-    whole model, so it can be evaluated at any frequency without the model cube.
-    A pixel the AIC gave fewer terms than `n_coeff` has zeros in the rest, since
-    a dropped term contributes nothing (`stokes_i_model_order_map` says how many
-    were fitted). NaN where a pixel was not fitted. None unless a Stokes I cube
-    was fitted (a supplied model has no terms to report)."""
+    """Fitted Stokes I terms, (n_coeff, ny, nx), zero past each pixel's order"""
     stokes_i_coeff_error_cube: da.Array | None = None
-    """1-sigma marginal error on each term, `sqrt(diag(pcov))`, shaped like
-    `stokes_i_coeff_cube`. Marginal, so it ignores the correlations between
-    terms, which are strong; use `model_error` to propagate the model
-    itself. None on the same terms as `stokes_i_coeff_cube`."""
+    """Marginal 1-sigma error on each term, shaped like `stokes_i_coeff_cube`"""
     stokes_i_coeff_names: tuple[str, ...] | None = None
-    """Name of each plane of `stokes_i_coeff_cube`: ("flux", "alpha", "beta", ...)
-    for `fit_function="log"`, ("c0", "c1", ...) for "linear". None on the same
-    terms as `stokes_i_coeff_cube`."""
+    """Name of each term, see `rm_lite.utils.fitting.coefficient_names`"""
     stokes_i_ref_freq_hz: float | da.Array | None = None
-    """Frequency the Stokes I model terms are defined at, in Hz: the FDF's own
-    reference frequency, `lambda2_to_freq` of the reference lambda^2, so the flux
-    and phase references are the same by construction. A per-pixel map when
-    `lam_sq_0_m2="per_pixel"`, and then the terms are each pixel's own -- compare
-    alpha across the image by re-evaluating to a common frequency first. With `fit_function="log"`
-    the model is `flux * 10**(alpha*log10(nu/nu_ref) + beta*log10(nu/nu_ref)**2
-    + ...)`; with "linear" it is `sum(c_i * (nu/nu_ref)**i)`. None unless a Stokes
-    I cube or model was supplied."""
+    """Frequency the Stokes I terms are defined at in Hz, a map when per-pixel"""
     rmsf_cube: da.Array | None = None
-    """Per-pixel RMSF cube, lazy, shape (n_phi_double, ny, nx). None unless
-    `per_pixel_rmsf=True`, since it is `2 * n_phi_double / n_phi` times the FDF
-    cube and holds `rmsf_arr` in every pixel whenever flagging is per-channel.
-
-    RM-CLEAN does not read this: it builds each block's RMSF itself from
-    `per_pixel_rmsf`, so asking for both computes the transforms twice."""
+    """Per-pixel RMSF, (n_phi_double, ny, nx); None without `per_pixel_rmsf`"""
     per_pixel_rmsf: PerPixelRMSF | None = None
-    """How RM-CLEAN rebuilds the RMSF per block. Set with `rmsf_cube`."""
+    """How RM-CLEAN rebuilds the RMSF per block; set with `rmsf_cube`"""
     stokes_i_weighting: StokesIWeighting | None = None
-    """How the weights followed the Stokes I division; None if they did not."""
+    """How the weights followed the Stokes I division; None if they did not"""
     stokes_i_weight_alpha: float | None = None
-    """Spectral index of the field-wide power law the weights used; None if the
-    weights did not follow the Stokes I division."""
+    """Spectral index of the weighting power law; None if unused"""
 
 
 def _compute_global_params(
-    freq_arr_hz: NDArray[np.float64],
+    freq_arr_hz: NDArray[np.floating],
     weight_summary: WeightSummary,
     fdf_options: FDFOptions,
 ) -> RMSynthParams:
-    """Compute phi_arr/lam_sq_0_m2/weight_arr, once for the whole cube.
-
-    `compute_rmsynth_params` is written for a single per-pixel spectrum, but
-    its weight-array derivation round-trips exactly from a per-channel error
-    spectrum (`weight = 1/error**2`), so a synthetic, fully-finite spectrum
-    with `error = 1/sqrt(weight_arr)` reuses it unmodified for a per-channel
-    (not per-pixel) weight array shared by every spatial chunk.
+    """The Faraday depth grid, lam_sq_0_m2 and weights for the whole cube, from the
+    per-channel weights.
     """
     # The globals take the summed channel profile, not the whole array: exact
     # for a weighted mean (the pixel sums factor out) and far cheaper. Per-pixel
@@ -206,24 +144,21 @@ class NoiseWeights(NamedTuple):
     """What the theoretical FDF noise follows from, in argument order."""
 
     complex_pol_error: NDArray[np.complexfloating] | da.Array
-    """Per-channel Q/U error the natural weights imply, shaped to broadcast
-    over the cube."""
+    """Q/U error the natural weights imply, broadcastable over the cube"""
     effective_weight: da.Array
     """Per-pixel weights the FDF is really normalised by, shape (n_freq, ny, nx)."""
 
 
 def noise_weights(
-    weight_arr: NDArray[np.float64] | da.Array,
+    weight_arr: NDArray[np.floating] | da.Array,
     pol_cube: da.Array,
     rmsynth_params: RMSynthParams,
     fdf_options: FDFOptions,
-    noise_weight_arr: NDArray[np.float64] | da.Array | None = None,
+    noise_weight_arr: NDArray[np.floating] | da.Array | None = None,
 ) -> NoiseWeights:
-    """The error and weights the FDF noise follows from, aligned to `pol_cube`.
+    """The error and weights the FDF noise follows from, aligned to `pol_cube`, lazily.
 
-    `noise_weight_arr` is the Q/U inverse variance, when the transform weights
-    `weight_arr` are something else. Lazy, so nothing is read until the noise is
-    asked for.
+    `noise_weight_arr` is the Q/U inverse variance, when `weight_arr` is not.
     """
     aligned = _weight_arr_map_blocks_args(weight_arr, pol_cube)
     noise_source = weight_arr if noise_weight_arr is None else noise_weight_arr
@@ -268,7 +203,7 @@ def fractional_theoretical_noise(
 class WeightSummary(NamedTuple):
     """A weight array reduced to its channel weighting and whether pixels share it."""
 
-    channel_profile: NDArray[np.float64]
+    channel_profile: NDArray[np.floating]
     """The cube's aggregate per-channel weights, shape (n_freq,)."""
     pixels_proportional: bool
     """Whether every pixel weights the channels in the same proportions."""
@@ -277,16 +212,10 @@ class WeightSummary(NamedTuple):
 def _summarise_weight(
     weight_arr: NDArray[Any] | da.Array, rtol: float = 1e-8
 ) -> WeightSummary:
-    """The two things the globals need from a weight array, in one pass.
+    """The channel profile of a weight array, and whether its pixels are proportional.
 
-    The channel profile sets the Faraday depth grid and `lam_sq_0_m2`; summing
-    over the image is exact for a weighted mean over the cube, since the pixel
-    sums factor out.
-
-    Proportionality decides whether one RMSF describes the cube: the RMSF is
-    normalised by the weight sum, so pixels whose weights are scalar multiples
-    of each other share one exactly. That covers noise varying spatially but not
-    with frequency; a per-pixel noise *spectrum* fails it and needs its own RMSF.
+    Proportional weights, such as noise varying across the image but not in
+    frequency, give every pixel the same RMSF.
     """
     if np.ndim(weight_arr) == 1:
         # Passed through in its own dtype: upcasting a float32 weight here would
@@ -318,13 +247,7 @@ def _shared_rmsf(
     log_level: int,
     dtype: np.dtype[np.complexfloating],
 ) -> tuple[NDArray[np.complexfloating], float]:
-    """The single RMSF the whole cube shares, from the per-channel weights, and its FWHM.
-
-    Every pixel whose flagged channels are the cube's flagged channels has this
-    RMSF, and for the noise-based `weight_type`s a channel blank across the cube
-    already carries a zero weight here. It is one spectrum, so it is computed up
-    front rather than lazily per chunk.
-    """
+    """The RMSF the whole cube shares, from the per-channel weights, and its FWHM."""
     with quiet_logs(log_level):
         rmsf_result = get_rmsf_nufft(
             lambda_sq_arr_m2=rmsynth_params.lambda_sq_arr_m2,
@@ -337,7 +260,7 @@ def _shared_rmsf(
             rmsf_fitting_size=fdf_options.rmsf_fitting_size,
             nthreads=nthreads,
         )
-    # RMSFResults.rmsf_cube is annotated NDArray[np.float64] but is complex at
+    # RMSFResults.rmsf_cube is annotated NDArray[np.floating] but is complex at
     # runtime (built from a finufft complex output).
     return (
         np.asarray(rmsf_result.rmsf_cube, dtype=dtype),
@@ -379,10 +302,8 @@ def fdf_spatial_chunk(
 ) -> tuple[int, int]:
     """Spatial chunk keeping one FDF chunk within `target_chunk_mb`.
 
-    Rows are given up first, since a chunk spanning the full image width is one
-    contiguous read; the width is split only when a single row is already over
-    budget. Never larger than the `(cy, cx)` it is given, so pass the image
-    shape to size a read from scratch.
+    Rows go first, as a full-width chunk is one contiguous read. Never larger than
+    the `(cy, cx)` given, so pass the image shape to size a read from scratch.
     """
     bytes_per_pixel = n_phi_double * np.dtype(fdf_dtype).itemsize
     pixels_per_chunk = max(1, int(target_chunk_mb * 1024**2) // bytes_per_pixel)
@@ -398,20 +319,11 @@ def _match_chunks_to_fdf(
     fdf_dtype: np.dtype[np.complexfloating],
     target_chunk_mb: float,
 ) -> tuple[da.Array, da.Array]:
-    """Resize spatial chunks so an FDF chunk fits `target_chunk_mb`.
+    """Shrink spatial chunks so an FDF chunk fits `target_chunk_mb`.
 
-    A chunk's output axis is `n_phi_double` long, not `n_freq`, and complex
-    rather than real, so an FDF chunk is many times the size of the input chunk
-    it came from. Peak memory follows the output, so the chunks are sized
-    against the output here rather than against the read.
-
-    Rows go first, since a chunk spanning the full image width is one
-    contiguous read. Where a single row of output is already over budget the
-    image width is split as well; the read stays full-width either way, as this
-    only splits blocks that have already been read.
-
-    Only ever shrinks, so a caller who chunked coarsely on purpose keeps their
-    chunks when the FDF is no larger than the input.
+    An FDF chunk is many times its input chunk, being `n_phi_double` long and
+    complex. Rows go first; width is split only where one row is over budget.
+    Never grows the chunks.
     """
     cy, cx = stokes_q.chunksize[1], stokes_q.chunksize[2]
     new_cy, new_cx = fdf_spatial_chunk(n_phi_double, fdf_dtype, target_chunk_mb, cy, cx)
@@ -433,16 +345,11 @@ def _match_chunks_to_fdf(
 
 def _weight_arr_for_block(
     block: NDArray[np.complexfloating],
-    weight_block: NDArray[np.float64] | None,
+    weight_block: NDArray[np.floating] | None,
     rmsynth_params: RMSynthParams,
     fdf_options: FDFOptions,
-) -> NDArray[np.float64]:
-    """This chunk's weights, of the requested weight type.
-
-    Applied per chunk rather than cube-wide: the grid weightings cost memory per
-    pixel weighted at once, and each pixel's own flagging can shape its weights.
-    A per-channel weight array was already weighted globally and is used as-is.
-    """
+) -> NDArray[np.floating]:
+    """This chunk's weights, of the requested type. Per-channel weights are used as is."""
     # The weights carry the precision into the transforms, so they follow the
     # block rather than staying double.
     dtype = real_dtype(block.dtype)
@@ -460,18 +367,15 @@ def _weight_arr_for_block(
 
 def _effective_weight_on_block(
     block: NDArray[np.complexfloating],
-    weight_block: NDArray[np.float64] | None = None,
+    weight_block: NDArray[np.floating] | None = None,
     *,
     rmsynth_params: RMSynthParams,
     fdf_options: FDFOptions,
-) -> NDArray[np.float64]:
-    """The weights each pixel of this chunk is actually weighted by.
+) -> NDArray[np.floating]:
+    """The weights each pixel of this chunk is normalised by.
 
-    `_weight_arr_for_block` of the requested type, broadcast over the block and
-    zeroed on the channels a pixel has no data in. `rmsynth_nufft` divides every
-    pixel by the sum of exactly these, so anything derived from the weights has
-    to use them rather than the cube's weight spectrum: a pixel only a few
-    sub-bands cover is nothing like one the whole band covers.
+    `_weight_arr_for_block`, zeroed where a pixel has no data, as `rmsynth_nufft`
+    uses them. Anything derived from the weights must use these.
     """
     weight_arr = _weight_arr_for_block(block, weight_block, rmsynth_params, fdf_options)
     if np.ndim(weight_arr) == 1:
@@ -481,11 +385,11 @@ def _effective_weight_on_block(
 
 def _lam_sq_0_on_block(
     block: NDArray[np.complexfloating],
-    weight_block: NDArray[np.float64] | None = None,
+    weight_block: NDArray[np.floating] | None = None,
     *,
     rmsynth_params: RMSynthParams,
     fdf_options: FDFOptions,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """This chunk's per-pixel reference lambda^2, from its own weights."""
     # A channel the pixel does not have cannot pull its reference; this matches
     # the weights `rmsynth_nufft` builds the pixel's own RMSF from.
@@ -496,7 +400,7 @@ def _lam_sq_0_on_block(
 
 
 def _lam_sq_0_map(
-    weight_arr: NDArray[np.float64] | da.Array,
+    weight_arr: NDArray[np.floating] | da.Array,
     pol_cube: da.Array,
     rmsynth_params: RMSynthParams,
     fdf_options: FDFOptions,
@@ -538,7 +442,7 @@ def _ref_freq_from_lam_sq_0(
 
 def _rmsynth_on_block(
     block: NDArray[np.complexfloating],
-    weight_block: NDArray[np.float64] | None = None,
+    weight_block: NDArray[np.floating] | None = None,
     *,
     rmsynth_params: RMSynthParams,
     fdf_options: FDFOptions,
@@ -563,7 +467,7 @@ def _rmsynth_on_block(
 
 def _rmsf_on_block(
     block: NDArray[np.complexfloating],
-    weight_block: NDArray[np.float64] | None = None,
+    weight_block: NDArray[np.floating] | None = None,
     *,
     rmsynth_params: RMSynthParams,
     fdf_options: FDFOptions,
@@ -587,25 +491,17 @@ def _rmsf_on_block(
 
 
 class PerPixelRMSF(NamedTuple):
-    """What an RM-CLEAN block needs to build its own per-pixel RMSF.
-
-    The RMSF cube is the largest array in the pipeline and RM-CLEAN is its only
-    consumer, so handing CLEAN the recipe rather than the cube keeps it out of
-    the graph: the scheduler cannot run the transforms ahead of CLEAN and sit on
-    a pile of finished RMSF blocks.
-    """
+    """What an RM-CLEAN block needs to build its own RMSF, so the RMSF cube is never held."""
 
     pol_cube: da.Array
     """Q + iU, chunked as the FDF is."""
     weight_cube: da.Array | None
-    """Per-pixel weights aligned to `pol_cube`, None when every pixel shares one
-    weight array."""
+    """Per-pixel weights aligned to `pol_cube`; None when shared"""
     lam_sq_0_map: da.Array | None
-    """Per-pixel reference lambda^2, set only when each pixel has its own, since
-    the RMSF must then be derotated to match the FDF."""
+    """Per-pixel reference lambda^2; None unless each pixel has its own"""
     rmsynth_params: RMSynthParams
     fdf_options: FDFOptions
-    phi_double_arr_radm2: NDArray[np.float64]
+    phi_double_arr_radm2: NDArray[np.floating]
     n_phi_double: int
     nufft_nthreads: int
     log_level: int
@@ -613,8 +509,8 @@ class PerPixelRMSF(NamedTuple):
 
 def rmsf_block_for_clean(
     pol_block: NDArray[np.complexfloating],
-    weight_block: NDArray[np.float64] | None,
-    lam_sq_0_block: NDArray[np.float64] | None,
+    weight_block: NDArray[np.floating] | None,
+    lam_sq_0_block: NDArray[np.floating] | None,
     recipe: PerPixelRMSF,
 ) -> NDArray[np.complexfloating]:
     """One block's per-pixel RMSF, on the same reference the FDF is on."""
@@ -638,22 +534,13 @@ def rmsf_block_for_clean(
 
 
 def _weight_arr_map_blocks_args(
-    weight_arr: NDArray[np.float64] | da.Array,
+    weight_arr: NDArray[np.floating] | da.Array,
     target: da.Array,
 ) -> tuple[da.Array, ...]:
-    """Positional map_blocks args for `weight_arr`, if it needs one.
+    """`weight_arr` as a map_blocks argument aligned to `target`, or () for per-channel weights.
 
-    A 3D weight_arr varies per pixel, so it must be rechunked to match
-    `target`'s spatial chunks and passed as a real map_blocks array argument
-    -- otherwise every block's task would receive the whole, unsliced array
-    instead of its own pixels' weights. This applies whether weight_arr is
-    already a dask array or a plain numpy array (map_blocks does not
-    auto-chunk a numpy positional argument to match other array arguments,
-    so a numpy 3D weight_arr needs wrapping in `da.from_array` first).
-
-    A 1D (per-channel, shared) weight_arr needs no slicing and can stay a
-    closed-over kwarg on rmsynth_params, so this returns an empty tuple for
-    that case.
+    A per-pixel array must be rechunked, as a dask array, so each task gets only
+    its own pixels.
     """
     if weight_arr.ndim != 3:
         return ()
@@ -664,7 +551,7 @@ def _weight_arr_map_blocks_args(
 
 
 def _scale_channels(
-    weight_arr: NDArray[Any] | da.Array, factor: NDArray[np.float64]
+    weight_arr: NDArray[Any] | da.Array, factor: NDArray[np.floating]
 ) -> NDArray[Any] | da.Array:
     """`weight_arr` times a per-channel factor, in its own dtype."""
     if weight_arr.ndim == 3:
@@ -692,8 +579,8 @@ def _per_pixel_weights(
 def _stokes_i_weight_alpha(
     fdf_options: FDFOptions,
     stokes_i: da.Array,
-    stokes_i_error: NDArray[np.float64] | da.Array | None,
-    freq_arr_hz: NDArray[np.float64],
+    stokes_i_error: NDArray[np.floating] | da.Array | None,
+    freq_arr_hz: NDArray[np.floating],
     fit_options: StokesIFitOptions,
 ) -> float:
     """The field-wide spectral index, pinned or fitted to the summed Stokes I."""
@@ -705,8 +592,8 @@ def _stokes_i_weight_alpha(
 def rmsynth_3d(
     stokes_q: da.Array,
     stokes_u: da.Array,
-    freq_arr_hz: NDArray[np.float64],
-    weight_arr: NDArray[np.float64] | da.Array | None = None,
+    freq_arr_hz: NDArray[np.floating],
+    weight_arr: NDArray[np.floating] | da.Array | None = None,
     lam_sq_0_m2: float | LamSq0Mode = "auto",
     phi_max_radm2: float | None = None,
     d_phi_radm2: float | None = None,
@@ -714,7 +601,7 @@ def rmsynth_3d(
     weight_type: WeightType = "variance",
     robust: float | None = None,
     stokes_i: da.Array | None = None,
-    stokes_i_error: NDArray[np.float64] | da.Array | None = None,
+    stokes_i_error: NDArray[np.floating] | da.Array | None = None,
     stokes_i_model: da.Array | None = None,
     estimate_stokes_i_noise: bool = False,
     fit_order: int = 2,
@@ -731,109 +618,88 @@ def rmsynth_3d(
     do_fit_rmsf: bool = False,
     rmsf_fitting_size: float = 1.25,
     nufft_nthreads: int = 1,
-    target_chunk_mb: float = DEFAULT_TARGET_CHUNK_MB,
+    target_chunk_mb: float = 256,
     log_level: int = logging.WARNING,
 ) -> RMSynth3DResults:
     """Run RM-synthesis on chunked Stokes Q/U cubes.
 
-    Given a Stokes I cube or model, Q/U are divided by a per-pixel Stokes I model
-    (fitted or supplied) and the FDF is rescaled to flux at the reference
-    frequency; otherwise the FDF stays in Q/U flux.
+    With a Stokes I cube or model, Q/U are divided by a per-pixel Stokes I model
+    and the FDF is scaled to flux at the reference frequency; otherwise it stays
+    in Q/U flux.
 
     Args:
-        stokes_q (da.Array): Stokes Q cube (n_freq, ny, nx), chunked spatially
-            only. Its dtype sets the FDF's precision: float32 gives a
-            complex64 FDF, float64 a complex128 one.
-        stokes_u (da.Array): Stokes U cube, same shape/chunks as `stokes_q`.
-        freq_arr_hz (NDArray[np.float64]): Frequency array in Hz.
-        weight_arr (NDArray[np.float64] | None, optional): Weight array,
-            per-channel (n_freq,) if shared by every pixel, or per-channel
-            per-pixel (n_freq, ny, nx) if weights vary spatially. Defaults to
-            uniform.
-        phi_max_radm2 (float | None, optional): Maximum Faraday depth. Defaults to None.
-        d_phi_radm2 (float | None, optional): Faraday depth resolution. Defaults to None.
-        n_samples (float | None, optional): Samples across the RMSF. Defaults to 10.0.
-        weight_type (WeightType, optional): 'variance'/'natural' (1/sigma^2), 'uniform' (equal per channel), 'uniform_lsq' (equal per lambda^2, narrows the RMSF), 'briggs' (robust). Defaults to "variance".
-        robust (float | None, optional): Briggs robust parameter, required for weight_type='briggs'. Defaults to None.
-        stokes_i (da.Array | None, optional): Stokes I cube to fit per pixel for
-            the fractional correction. Ignored if `stokes_i_model` is given.
-            Defaults to None (FDF stays in Q/U flux).
-        stokes_i_error (NDArray[np.float64] | da.Array | None, optional): Stokes I
-            error, per-channel (n_freq,) or per-pixel cube (n_freq, ny, nx), to
-            weight the fit, and to measure SNR against for `stokes_i_snr_cut`.
-            Defaults to None (unweighted, or estimated if
-            `estimate_stokes_i_noise`).
-        stokes_i_model (da.Array | None, optional): Pre-computed Stokes I model
-            cube, used directly (no fitting). Takes precedence over `stokes_i`.
-            Defaults to None.
-        estimate_stokes_i_noise (bool, optional): Derive a per-channel error from
-            `stokes_i` when no `stokes_i_error` is given. Defaults to False.
-        fit_order (int, optional): Stokes I fit order; negative iterates orders and
-            picks the best by AIC. Defaults to 2.
-        fit_function ("log", "linear", optional): "log" = power law, "linear" =
-            polynomial. Defaults to "log".
-        stokes_i_snr_cut (float | None, optional): Below this frequency-averaged
-            Stokes I SNR a pixel is not fitted, and its FDF is NaN rather than
-            left uncorrected beside corrected pixels. None fits every pixel.
-            Fit path only.
-            Needs a Stokes I error to measure SNR against, so raises unless one
-            of `stokes_i_error` / `estimate_stokes_i_noise` is given.
-            Defaults to 5.0.
-        stokes_i_model_floor_sigma (float, optional): Reject a fitted model
-            dipping this many sigma below the pixel's band-averaged Stokes I
-            noise, blanking the pixel as below the SNR cut. 0 disables.
-            Defaults to 0.01.
-        stokes_i_robust_loss (RobustLoss, optional): Downweight channels far from
-            the Stokes I model, so one bad channel cannot drag the fit. "cauchy"
-            (default), "soft_l1" or "huber"; "linear" is plain least squares.
-            Needs an error to measure against, else it reverts to "linear". Fit
-            path only. Defaults to "cauchy".
-        stokes_i_f_scale (float, optional): How far out, in sigma, before a
-            channel is downweighted. Flat from 1 to 10. Defaults to 3.0.
-        stokes_i_weighting ("global", "per_pixel", None, optional): Dividing Q/U
-            by a Stokes I model divides their error too, so the inverse-variance
-            weights gain a factor of the model shape squared. "global" uses one
-            field-wide power law for every pixel: one RMSF and one reference
-            frequency for the whole map. "per_pixel" uses each pixel's own
-            model: the most sensitive, but the RMSF then varies with the
-            spectral index. None keeps 1/sigma^2. No effect without Stokes I or
-            with weight_type="uniform". Defaults to "global".
-        stokes_i_weight_alpha (float | "auto", optional): Spectral index of the
-            field-wide power law, or "auto" to fit it to the Stokes I (or model)
-            averaged over the field. Pin it to share one RMSF between fields.
+        stokes_q (da.Array): Stokes Q, (n_freq, ny, nx), chunked spatially only.
+            Its dtype sets the precision: float32 gives a complex64 FDF.
+        stokes_u (da.Array): Stokes U, shaped and chunked like `stokes_q`.
+        freq_arr_hz (NDArray[np.floating]): Frequencies in Hz.
+        weight_arr (NDArray[np.floating] | da.Array | None, optional): Weights,
+            (n_freq,) or (n_freq, ny, nx). Defaults to uniform.
+        lam_sq_0_m2 (float | LamSq0Mode, optional): Reference lambda^2 in m^2, or
+            "auto" for the weighted mean, or "per_pixel" for each pixel's own.
             Defaults to "auto".
-        model_error ("monte_carlo" | "linear" | None, optional): Also compute a
-            per-pixel model error cube and alpha error map from the fit
-            covariance, in the same fit pass. "monte_carlo" draws
-            `n_error_samples` parameter sets, "linear" uses the model's Jacobian.
-            Logs a warning about the compute coupling when set. Defaults to None.
-        n_error_samples (int, optional): Monte-Carlo samples per pixel for
-            `model_error="monte_carlo"`. Defaults to 1000.
-        per_pixel_rmsf (bool, optional): Also return the per-pixel RMSF cube
-            (`rmsf_cube`) alongside the shared `rmsf_arr`. Only worth it when
-            pixels within the cube have different channels flagged and the
-            per-channel `weight_arr` does not already say so; otherwise every
-            pixel of it holds `rmsf_arr` at `2 * n_phi_double / n_phi` times the
-            cost of the FDF cube. Defaults to False.
-        do_fit_rmsf (bool, optional): Take `fwhm_rmsf_radm2` from a Gaussian fit
-            to the main lobe of `rmsf_arr` rather than the analytic
-            3.8 / (lambda^2 range). One fit for the cube, per-pixel RMSFs or not.
+        phi_max_radm2 (float | None, optional): Maximum Faraday depth. Defaults to None.
+        d_phi_radm2 (float | None, optional): Faraday depth spacing. Defaults to None.
+        n_samples (float | None, optional): Samples across the RMSF. Defaults to 10.0.
+        weight_type (WeightType, optional): "variance" (1/sigma^2), "uniform",
+            "uniform_lsq" (equal per lambda^2, narrows the RMSF) or "briggs".
+            Defaults to "variance".
+        robust (float | None, optional): Briggs robust parameter, for "briggs".
+            Defaults to None.
+        stokes_i (da.Array | None, optional): Stokes I cube to fit per pixel.
+            Defaults to None.
+        stokes_i_error (NDArray[np.floating] | da.Array | None, optional): Stokes I
+            error, (n_freq,) or (n_freq, ny, nx), to weight the fit and measure
+            SNR. Defaults to None.
+        stokes_i_model (da.Array | None, optional): Stokes I model cube, used as
+            given in place of `stokes_i`. Defaults to None.
+        estimate_stokes_i_noise (bool, optional): Estimate a per-channel error from
+            `stokes_i` when none is given. Defaults to False.
+        fit_order (int, optional): Stokes I fit order; negative picks the best
+            order up to it by AIC. Defaults to 2.
+        fit_function ("log", "linear", optional): Power law or polynomial.
+            Defaults to "log".
+        stokes_i_snr_cut (float | None, optional): Pixels below this band-averaged
+            Stokes I SNR are not fitted and their FDF is NaN. Needs a Stokes I
+            error. None fits every pixel. Defaults to 5.0.
+        stokes_i_model_floor_sigma (float, optional): Blank a pixel whose model
+            dips this many sigma below its Stokes I noise. 0 disables.
+            Defaults to 0.01.
+        stokes_i_robust_loss (RobustLoss, optional): "cauchy", "soft_l1" or
+            "huber" to downweight channels far from the model; "linear" for plain
+            least squares, which is used anyway without an error. Defaults to "cauchy".
+        stokes_i_f_scale (float, optional): Sigma beyond which a channel is
+            downweighted. Defaults to 3.0.
+        stokes_i_weighting ("global", "per_pixel", None, optional): Dividing by
+            Stokes I scales the Q/U errors, so the weights follow it. "global" uses
+            one power law for the field, giving one RMSF; "per_pixel" uses each
+            pixel's model, most sensitive but with an RMSF that varies with
+            spectral index; None keeps 1/sigma^2. Defaults to "global".
+        stokes_i_weight_alpha (float | "auto", optional): Spectral index for
+            "global", or "auto" to fit the field-averaged Stokes I. Pin it to share
+            one RMSF between fields. Defaults to "auto".
+        model_error ("monte_carlo" | "linear" | None, optional): Also propagate the
+            fit covariance to a model error cube and alpha error map.
+            Defaults to None.
+        n_error_samples (int, optional): Draws for "monte_carlo". Defaults to 1000.
+        per_pixel_rmsf (bool, optional): Also return a per-pixel RMSF cube. Only
+            needed when pixels have different channels flagged that `weight_arr`
+            does not show; it costs `2 * n_phi_double / n_phi` times the FDF cube.
+            RM-CLEAN builds its own. Defaults to False.
+        do_fit_rmsf (bool, optional): Fit the RMSF main lobe for
+            `fwhm_rmsf_radm2`, rather than the analytic 3.8 / (lambda^2 range).
             Defaults to False.
-        rmsf_fitting_size (float, optional): Fit window in analytic FWHMs, cut
-            at the main lobe's first minimum. Defaults to 1.25.
-        nufft_nthreads (int, optional): finufft OpenMP threads per chunk. Defaults
-            to 1 so dask parallelises across chunks without oversubscribing finufft's
-            own threads (the fast config on many chunks). Set to 0 (finufft default,
-            all cores) only when computing with few chunks on the synchronous scheduler.
+        rmsf_fitting_size (float, optional): Fit window in analytic FWHMs.
+            Defaults to 1.25.
+        nufft_nthreads (int, optional): finufft threads per chunk. Leave at 1 so
+            dask runs chunks in parallel; 0 uses every core. Defaults to 1.
         target_chunk_mb (float, optional): Target size of one FDF chunk in MB.
-            Spatial chunks are shrunk to meet it. Defaults to 256.
-        log_level (int, optional): `rm_lite` logger level while chunks run;
-            defaults to WARNING to silence per-chunk noise.
+            Defaults to 256.
+        log_level (int, optional): `rm_lite` log level while chunks run.
+            Defaults to WARNING.
 
     Returns:
-        RMSynth3DResults: Lazy FDF cube, the shared RMSF, and parameters. With a
-            Stokes I model, also the model cube, the 2D reference-flux and
-            spectral-index maps, and the fitted model terms.
+        RMSynth3DResults: The lazy FDF cube, the shared RMSF and parameters, and
+            with Stokes I its model, maps and terms.
     """
     if stokes_q.shape != stokes_u.shape:
         msg = f"Stokes Q and U must have the same shape. Got {stokes_q.shape} and {stokes_u.shape}."
@@ -921,7 +787,7 @@ def rmsynth_3d(
         logger.warning(
             "Every pixel will be cleaned with the one shared RMSF, which is "
             "only its own if it has the cube's flagged channels. Pass "
-            "per_pixel_rmsf=True where that does not hold -- a partly blanked "
+            "per_pixel_rmsf=True where that does not hold, as in a partly blanked "
             "mosaic, whose edge pixels only some sub-bands cover."
         )
     rmsynth_params = _compute_global_params(
@@ -1193,7 +1059,7 @@ def _read_channel_planes(path: str | Path, target_chunk_mb: float) -> da.Array:
     return _drop_length_one_axes(image, path)
 
 
-def _freq_arr_hz(header: fits.Header, n_freq: int) -> NDArray[np.float64]:
+def _freq_arr_hz(header: fits.Header, n_freq: int) -> NDArray[np.floating]:
     """Frequencies in Hz from a header's spectral WCS."""
     spectral_wcs = WCS(header).spectral
     # `pixel_to_world_values` rather than `pixel_to_world`: the latter builds a
@@ -1213,12 +1079,9 @@ def _weight_arr_from_files(
     read_cube: partial[da.Array],
     target_chunk_mb: float,
     noise_files_are_weight: bool,
-) -> NDArray[np.float64] | da.Array:
-    """The weight array for `rmsynth_3d`, from error cubes or from Q/U themselves.
-
-    Error cubes give a lazy per-pixel (n_freq, ny, nx) weight array; without
-    them, the noise of each channel of Q/U gives a computed (n_freq,) one.
-    `noise_files_are_weight` takes the error cubes as weights directly.
+) -> NDArray[np.floating] | da.Array:
+    """`rmsynth_3d`'s weights: per-pixel from error cubes, or per-channel from the
+    Q/U noise. `noise_files_are_weight` takes the cubes as weights.
     """
     if stokes_q_error_file is None and stokes_u_error_file is None:
         # Per-channel noise needs whole image planes, so it gets its own read
@@ -1255,19 +1118,14 @@ def _convert_cubes_to_zarr(
     chunk_budget: tuple[int, int],
     target_chunk_mb: float,
 ) -> tuple[dict[str, Path | None], tuple[int, int]]:
-    """Copy each cube to a zarr store beside it, chunked for the FDF.
+    """Copy each cube to a zarr store beside it, `cube.fits` to `cube.zarr`, chunked for the FDF.
 
-    `cube.fits` gives `cube.zarr`, so a store is always named after the cube it
-    came from and two cubes can never land on the same one.
-
-    Rewritten every run rather than reused: a store that no longer matches its
-    cube would be used without anyone noticing. Convert once with
-    `dafits.zarr.fits_to_zarr` and pass the stores in directly to keep them
-    between runs.
+    Rewritten every run, so a store never goes stale. To keep stores, convert with
+    `dafits.zarr.fits_to_zarr` and pass them in.
 
     Returns:
-        tuple[dict[str, Path | None], tuple[int, int]]: The stores, and the
-        `(cy, cx)` of their chunks.
+        tuple[dict[str, Path | None], tuple[int, int]]: The stores, and their
+        `(cy, cx)` chunks.
     """
     import dafits.zarr  # noqa: PLC0415
     from zarr.codecs import BloscCodec, BloscShuffle  # noqa: PLC0415
@@ -1323,7 +1181,7 @@ def rmsynth_3d_from_fits(
     stokes_q_error_file: str | Path | None = None,
     stokes_u_error_file: str | Path | None = None,
     noise_files_are_weight: bool = False,
-    weight_arr: NDArray[np.float64] | da.Array | None = None,
+    weight_arr: NDArray[np.floating] | da.Array | None = None,
     lam_sq_0_m2: float | LamSq0Mode = "auto",
     phi_max_radm2: float | None = None,
     d_phi_radm2: float | None = None,
@@ -1348,75 +1206,44 @@ def rmsynth_3d_from_fits(
     do_fit_rmsf: bool = False,
     rmsf_fitting_size: float = 1.25,
     nufft_nthreads: int = 1,
-    target_chunk_mb: float = DEFAULT_TARGET_CHUNK_MB,
+    target_chunk_mb: float = 256,
     convert_to_zarr: bool = False,
     log_level: int = logging.WARNING,
 ) -> RMSynth3DResults:
-    """Run RM-synthesis directly on Stokes Q/U cubes on disk.
+    """Run `rmsynth_3d` on Stokes Q/U cubes on disk.
 
-    Needs the `io` extra. Reads FITS cubes, or zarr stores written by `dafits.zarr.fits_to_zarr`, with
-    dafits, and passes them to `rmsynth_3d`. Length-1 axes, such as a Stokes
-    axis, are dropped. The frequencies come from the Stokes Q header's spectral
-    WCS, and, if `weight_arr` is not given, so does the per-channel weight array
-    (via `rm_lite.utils.noise.estimate_channel_noise_mad`).
-
-    FITS cubes are read straight into the chunks the FDF needs. A zarr store is
-    read at the chunks it was written with, which is the point of writing one:
-    a FITS block narrower than the image still costs a full-width read. Write
-    the stores with `convert_to_zarr`, or size their chunks with
-    `fdf_spatial_chunk`.
+    Needs the `io` extra. Reads FITS cubes, or zarr stores from
+    `dafits.zarr.fits_to_zarr`, dropping length-1 axes. Frequencies come from the
+    Stokes Q header, and without `weight_arr` the weights from the cube noise
+    (`rm_lite.utils.noise.estimate_channel_noise_mad`). A zarr store is read at
+    its own chunks, so it avoids FITS's full-width reads on a wide cube.
 
     Args:
-        stokes_q_file (str | Path): Path to the Stokes Q cube.
-        stokes_u_file (str | Path): Path to the Stokes U cube.
-        stokes_q_error_file (str | Path | None, optional): Path to the Stokes Q error cube.
-        stokes_u_error_file (str | Path | None, optional): Path to the Stokes U error cube.
-        noise_files_are_weight (bool): Interpret 'error' files directly as weights.
-        weight_arr (NDArray[np.float64] | da.Array | None, optional): Weight
-            array. Defaults to an estimate from the cube noise.
-        lam_sq_0_m2 (float | LamSq0Mode, optional): See `rmsynth_3d`. Defaults to "auto".
-        phi_max_radm2 (float | None, optional): Maximum Faraday depth. Defaults to None.
-        d_phi_radm2 (float | None, optional): Faraday depth resolution. Defaults to None.
-        n_samples (float | None, optional): Number of samples across the RMSF. Defaults to 10.0.
-        weight_type (WeightType, optional): See `rmsynth_3d`. Defaults to "variance".
-        robust (float | None, optional): Briggs robust parameter, required for weight_type='briggs'. Defaults to None.
-        stokes_i_file (str | Path | None, optional): Path to a Stokes I cube
-            (measurements) to fit per pixel for fractional-polarization
-            correction. See `rmsynth_3d`. Defaults to None.
-        stokes_i_error_file (str | Path | None, optional): Path to a Stokes I
-            error cube used to weight the per-pixel fit. Defaults to None.
-        stokes_i_model_file (str | Path | None, optional): Path to a pre-computed
-            Stokes I model cube, used directly (no fitting). Takes precedence
-            over `stokes_i_file`. Defaults to None.
-        estimate_stokes_i_noise (bool, optional): See `rmsynth_3d`. Defaults to False.
-        fit_order (int, optional): See `rmsynth_3d`. Defaults to 2.
-        fit_function ("log", "linear", optional): See `rmsynth_3d`. Defaults to "log".
-        stokes_i_snr_cut (float | None, optional): See `rmsynth_3d`. Defaults to 5.0.
-        stokes_i_model_floor_sigma (float, optional): See `rmsynth_3d`. Defaults to 0.01.
-        stokes_i_robust_loss (RobustLoss, optional): See `rmsynth_3d`. Defaults to "cauchy".
-        stokes_i_f_scale (float, optional): See `rmsynth_3d`. Defaults to 3.0.
-        stokes_i_weighting ("global", "per_pixel", None, optional): See `rmsynth_3d`. Defaults to "global".
-        stokes_i_weight_alpha (float | "auto", optional): See `rmsynth_3d`. Defaults to "auto".
-        model_error ("monte_carlo" | "linear" | None, optional): See `rmsynth_3d`.
+        stokes_q_file (str | Path): Stokes Q cube.
+        stokes_u_file (str | Path): Stokes U cube.
+        stokes_q_error_file (str | Path | None, optional): Stokes Q error cube.
+        stokes_u_error_file (str | Path | None, optional): Stokes U error cube.
+        noise_files_are_weight (bool): Take the error cubes as weights.
+        weight_arr (NDArray[np.floating] | da.Array | None, optional): Weights.
+            Defaults to an estimate from the cube noise.
+        stokes_i_file (str | Path | None, optional): Stokes I cube to fit.
             Defaults to None.
-        n_error_samples (int, optional): See `rmsynth_3d`. Defaults to 1000.
-        per_pixel_rmsf (bool, optional): See `rmsynth_3d`. Defaults to False.
-        do_fit_rmsf (bool, optional): See `rmsynth_3d`. Defaults to False.
-        rmsf_fitting_size (float, optional): See `rmsynth_3d`. Defaults to 1.25.
-        nufft_nthreads (int, optional): See `rmsynth_3d`. Defaults to 1.
-        target_chunk_mb (float, optional): Target memory footprint of one FDF
-            chunk in MB. Defaults to 256.
-        convert_to_zarr (bool, optional): Copy each cube to a zarr store
-            beside it before reading, chunked as the FDF needs: `cube.fits`
-            gives `cube.zarr`. Worth it for a cube wide enough that the
-            chunking has to split the image width, since a FITS block narrower
-            than the image still costs a full-width read where a zarr chunk
-            costs itself. Defaults to False, reading the cubes where they are.
-        log_level (int, optional): See `rmsynth_3d`. Defaults to `logging.WARNING`.
+        stokes_i_error_file (str | Path | None, optional): Stokes I error cube.
+            Defaults to None.
+        stokes_i_model_file (str | Path | None, optional): Stokes I model cube,
+            used in place of `stokes_i_file`. Defaults to None.
+        convert_to_zarr (bool, optional): Copy each cube to a zarr store beside
+            it first, `cube.fits` to `cube.zarr`. Worth it when the chunks split
+            the image width. Defaults to False.
+        lam_sq_0_m2, phi_max_radm2, d_phi_radm2, n_samples, weight_type, robust,
+            estimate_stokes_i_noise, fit_order, fit_function, stokes_i_snr_cut,
+            stokes_i_model_floor_sigma, stokes_i_robust_loss, stokes_i_f_scale,
+            stokes_i_weighting, stokes_i_weight_alpha, model_error,
+            n_error_samples, per_pixel_rmsf, do_fit_rmsf, rmsf_fitting_size,
+            nufft_nthreads, target_chunk_mb, log_level: See `rmsynth_3d`.
 
     Returns:
-        RMSynth3DResults: Lazy dirty FDF cube, the shared RMSF, and associated
-            parameters.
+        RMSynth3DResults: As `rmsynth_3d`.
 
     Raises:
         ModuleNotFoundError: If dafits or zarr is not installed.
@@ -1491,7 +1318,7 @@ def rmsynth_3d_from_fits(
 
     stokes_i = None
     stokes_i_model = None
-    stokes_i_error: NDArray[np.float64] | da.Array | None = None
+    stokes_i_error: NDArray[np.floating] | da.Array | None = None
     if stokes_i_model_file is not None:
         stokes_i_model = read_cube(stokes_i_model_file)
     elif stokes_i_file is not None:

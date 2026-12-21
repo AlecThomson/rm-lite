@@ -50,12 +50,8 @@ def _robust_cost(
     sigma_arr: NDArray[np.float64],
     settings: ModelSettings,
 ) -> _RobustCost:
-    """Cost of a Stokes I fit at `params`, with the residuals and Jacobian
-    scaled for the loss as scipy's `scale_for_robust_loss_function`, so a
-    Gauss-Newton step and the covariance match `least_squares`.
-
-    See `scipy/optimize/_lsq/common.py::scale_for_robust_loss_function` and, for
-    the loss, `scipy/optimize/_lsq/least_squares.py::cauchy`.
+    """Cost of a Stokes I fit at `params`, with the residuals and Jacobian scaled for
+    the loss as scipy's `scale_for_robust_loss_function`.
 
     Args:
         params (NDArray[np.float64]): Model parameters.
@@ -136,15 +132,8 @@ def _flat_cauchy_fit(
 ) -> tuple[float, bool]:
     """Cauchy-loss fit of a flat model, a robust weighted mean.
 
-    Newton on the cost's exact curvature, else an IRLS step, which never raises
-    the cost. Converged once a step is under 1e-6 of the flux error, or no step
-    lowers the cost.
-
-    The flat model is an M-estimate of location (Huber & Ronchetti 2009, Robust
-    Statistics, 2nd ed.). IRLS: Holland & Welsch 1977, Communications in
-    Statistics: Theory and Methods 6, 813. It never raises the cost as it
-    minimises a surrogate above it (Lange, Hunter & Yang 2000, J. Comput. Graph.
-    Stat. 9, 1).
+    An M-estimate of location (Huber & Ronchetti 2009), by Newton steps, else
+    IRLS steps (Holland & Welsch 1977), which never raise the cost.
 
     Args:
         stokes_i_arr (NDArray[np.float64]): Stokes I.
@@ -189,18 +178,10 @@ def lm_fit(
 ) -> LMFit:
     """Levenberg-Marquardt fit of a Stokes I model, compiled so threads can run it.
 
-    Levenberg 1944, Q. Appl. Math. 2, 164; Marquardt 1963, J. SIAM 11, 431; the
-    column scaling as Moré 1978, Lecture Notes in Mathematics 630, 105.
-
-    Same optimum as `static_fit`'s `curve_fit` call: residuals divided by
-    `sigma_arr`, the Cauchy loss with scipy's robust scaling, and the covariance
-    as curve_fit's (pseudo-inverse of the loss-scaled Jacobian, absolute sigma).
-    It returns not converged, for scipy to fit, when: `p0` starts or ends on its
-    >= 0 bound, there are fewer channels than parameters, the cost or curvature
-    is not finite, the damping runs away, 100 steps do not converge, more than
-    10% of channels sit past `f_scale`, or the covariance is not finite. A flat
-    model with the Cauchy loss is fitted by `_flat_cauchy_fit` instead, which
-    keeps it whatever the fraction past `f_scale`.
+    Levenberg 1944; Marquardt 1963; column scaling as Moré 1978. Reaches the same
+    optimum and covariance as `static_fit`'s `curve_fit`. Anything it cannot fit
+    cleanly (a bound hit, too few channels, no convergence, over 10% of channels
+    past `f_scale`) comes back unconverged, for scipy.
 
     Args:
         x_arr (NDArray[np.float64]): freq / ref_freq.

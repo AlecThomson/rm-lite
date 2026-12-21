@@ -85,36 +85,34 @@ def run_rmclean_from_synth(
     mask_arr: NDArray[np.bool_] | None = None,
     moment_threshold_snr: float = 5.0,
     multiscale: bool = False,
-    multiscale_scales: NDArray[np.float64] | None = None,
+    multiscale_scales: NDArray[np.floating] | None = None,
     multiscale_n_scales: int | None = None,
     multiscale_kernel: Literal["tapered_quad", "gaussian"] = "tapered_quad",
     multiscale_max_iter_sub_minor: int = 10_000,
     multiscale_sub_minor_fraction: float = 0.5,
     multiscale_selection_margin: float = 0.08,
 ) -> RMClean1DResults:
-    """Run RM-CLEAN on the results of RM-synth.
+    """Run RM-CLEAN on the results of `run_rmsynth`.
+
+    `mask` and `threshold` are SNRs, scaled by the theoretical noise.
 
     Args:
-        rm_synth_1d_results (RMSynth1DResults): Results from RM-synth.
-        auto_mask (float, optional): Masking threshold in SNR. Defaults to 7.
-        auto_threshold (float, optional): Cleaning threshold in SNR. Defaults to 1.
-        max_iter (int, optional): Maximum CLEAN iterations. Defaults to 10_000.
-        gain (float, optional): CLEAN gain. Defaults to 0.1.
-        cycle_factor (float, optional): Regrow the adaptive mask when the peak falls to this fraction of its last value. Defaults to 0.1.
-        noise_samples (int | None, optional): Most off-source channels for the adaptive mask's noise estimate; None for all. Defaults to 256.
-        clark (bool, optional): Clark minor cycles, see `rm_lite.utils.clean.RMCleanOptions`. Defaults to True.
-        mask_arr (NDArray[np.bool_] | None, optional): Optional mask array. Defaults to None.
-        moment_threshold_snr (float, optional): SNR cut (times the theoretical FDF noise) applied to the clean FDF amplitudes before computing the Faraday moments. Defaults to 5.0.
-        multiscale (bool, optional): Use multiscale RM-CLEAN (recovers Faraday-thick structure). Defaults to False.
-        multiscale_scales (NDArray[np.float64] | None, optional): Explicit scales (RMSF FWHM units); None auto-selects from the RMSF max scale.
-        multiscale_n_scales (int | None, optional): Cap on the auto scale count.
-        multiscale_kernel ("tapered_quad" | "gaussian", optional): Scale kernel. Defaults to "tapered_quad".
-        multiscale_max_iter_sub_minor (int, optional): Max sub-minor iterations per scale. Defaults to 10_000.
-        multiscale_sub_minor_fraction (float, optional): Sub-minor re-selection fraction. Defaults to 0.5.
-        multiscale_selection_margin (float, optional): Hybrid scale-selection parsimony margin in [0, 1). Among scales within this fraction of the best matched-filter score the smallest is chosen, keeping points on the delta scale. Defaults to 0.08.
+        rm_synth_1d_results (RMSynth1DResults): Results from `run_rmsynth`.
+        auto_mask (float, optional): Mask in SNR. Defaults to 7.
+        auto_threshold (float, optional): Threshold in SNR. Defaults to 1.
+        max_iter (int, optional): Maximum CLEAN iterations. Defaults to 100_000.
+        gain (float, optional): CLEAN loop gain. Defaults to 0.1.
+        moment_threshold_snr (float, optional): SNR cut before the moments.
+            Defaults to 5.0.
+        mask_arr (NDArray[np.bool_] | None, optional): True where CLEAN may place
+            components, shaped like the FDF. Defaults to None.
+        cycle_factor, noise_samples, clark, multiscale, multiscale_scales,
+            multiscale_n_scales, multiscale_kernel, multiscale_max_iter_sub_minor,
+            multiscale_sub_minor_fraction, multiscale_selection_margin: See
+            `rm_lite.tools_3d.rmclean.run_rmclean`.
 
     Returns:
-        RMClean1DResults: RM-CLEAN results: `fdf_parameters`, `fdf_arrs`, `clean_parameters`.
+        RMClean1DResults: `fdf_parameters`, `fdf_arrs` and `clean_parameters`.
     """
     fdf_arrs = rm_synth_1d_results.fdf_arrs
     rmsf_arrs = rm_synth_1d_results.rmsf_arrs
@@ -251,7 +249,7 @@ def run_rmclean_from_synth_batch(
     mask_arr: NDArray[np.bool_] | None = None,
     moment_threshold_snr: float = 5.0,
     multiscale: bool = False,
-    multiscale_scales: NDArray[np.float64] | None = None,
+    multiscale_scales: NDArray[np.floating] | None = None,
     multiscale_n_scales: int | None = None,
     multiscale_kernel: Literal["tapered_quad", "gaussian"] = "tapered_quad",
     multiscale_max_iter_sub_minor: int = 10_000,
@@ -260,31 +258,26 @@ def run_rmclean_from_synth_batch(
 ) -> RMClean1DBatchResults:
     """Run RM-CLEAN on the results of `run_rmsynth_batch`.
 
-    As `run_rmclean_from_synth` for each spectrum, in one call. The mask and
-    threshold scale with each spectrum's own theoretical noise.
+    As `run_rmclean_from_synth` for each spectrum, scaled by its own noise.
 
     Args:
         rm_synth_1d_results (RMSynth1DBatchResults): Results from `run_rmsynth_batch`.
-        auto_mask (float, optional): Masking threshold in SNR. Defaults to 7.
-        auto_threshold (float, optional): Cleaning threshold in SNR. Defaults to 1.
+        auto_mask (float, optional): Mask in SNR. Defaults to 7.
+        auto_threshold (float, optional): Threshold in SNR. Defaults to 1.
         max_iter (int, optional): Maximum CLEAN iterations. Defaults to 100_000.
-        gain (float, optional): CLEAN gain. Defaults to 0.1.
-        cycle_factor (float, optional): Regrow the adaptive mask when the peak falls to this fraction of its last value. Defaults to 0.1.
-        noise_samples (int | None, optional): Most off-source channels for the adaptive mask's noise estimate; None for all. Defaults to 256.
-        clark (bool, optional): Clark minor cycles, see `rm_lite.utils.clean.RMCleanOptions`. Defaults to True.
-        mask_arr (NDArray[np.bool_] | None, optional): Optional mask array, shape (n_spec, n_phi). Defaults to None.
-        moment_threshold_snr (float, optional): SNR cut (times the theoretical FDF noise) applied to the clean FDF amplitudes before computing the Faraday moments. Defaults to 5.0.
-        multiscale (bool, optional): Use multiscale RM-CLEAN (recovers Faraday-thick structure). Defaults to False.
-        multiscale_scales (NDArray[np.float64] | None, optional): Explicit scales (RMSF FWHM units); None auto-selects from the RMSF max scale.
-        multiscale_n_scales (int | None, optional): Cap on the auto scale count.
-        multiscale_kernel ("tapered_quad" | "gaussian", optional): Scale kernel. Defaults to "tapered_quad".
-        multiscale_max_iter_sub_minor (int, optional): Max sub-minor iterations per scale. Defaults to 10_000.
-        multiscale_sub_minor_fraction (float, optional): Sub-minor re-selection fraction. Defaults to 0.5.
-        multiscale_selection_margin (float, optional): Hybrid scale-selection parsimony margin in [0, 1). Among scales within this fraction of the best matched-filter score the smallest is chosen, keeping points on the delta scale. Defaults to 0.08.
+        gain (float, optional): CLEAN loop gain. Defaults to 0.1.
+        moment_threshold_snr (float, optional): SNR cut before the moments.
+            Defaults to 5.0.
+        mask_arr (NDArray[np.bool_] | None, optional): True where CLEAN may place
+            components, shaped like the FDF. Defaults to None.
+        cycle_factor, noise_samples, clark, multiscale, multiscale_scales,
+            multiscale_n_scales, multiscale_kernel, multiscale_max_iter_sub_minor,
+            multiscale_sub_minor_fraction, multiscale_selection_margin: See
+            `rm_lite.tools_3d.rmclean.run_rmclean`.
 
     Returns:
-        RMClean1DBatchResults: As `run_rmclean_from_synth`, one row per spectrum and
-            arrays with a leading n_spec axis.
+        RMClean1DBatchResults: One row per spectrum, and a leading spectrum axis
+            on every array.
     """
     fdf_arrs = rm_synth_1d_results.fdf_arrs
     rmsf_arrs = rm_synth_1d_results.rmsf_arrs

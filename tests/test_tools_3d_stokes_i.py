@@ -50,11 +50,11 @@ D_PHI_RADM2 = 1.0
 
 
 class StokesICube(NamedTuple):
-    freq_arr_hz: NDArray[np.float64]
-    stokes_q: NDArray[np.float64]
-    stokes_u: NDArray[np.float64]
-    stokes_i: NDArray[np.float64]
-    rm_map: NDArray[np.float64]
+    freq_arr_hz: NDArray[np.floating]
+    stokes_q: NDArray[np.floating]
+    stokes_u: NDArray[np.floating]
+    stokes_i: NDArray[np.floating]
+    rm_map: NDArray[np.floating]
 
 
 def make_stokes_i_cube(
@@ -94,7 +94,7 @@ def make_stokes_i_cube(
 
 
 def half_max_fwhm(
-    amp: NDArray[np.float64], phi_arr_radm2: NDArray[np.float64]
+    amp: NDArray[np.floating], phi_arr_radm2: NDArray[np.floating]
 ) -> float:
     a = amp / amp.max()
     peak = int(a.argmax())
@@ -531,7 +531,7 @@ def test_model_must_be_usable_outside_the_fitted_channels(
 
 
 def runaway_stokes_i_pixel() -> tuple[
-    NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], float
+    NDArray[np.floating], NDArray[np.floating], NDArray[np.floating], float
 ]:
     """A Stokes I spectrum whose order-2 fit runs away past float32's range.
 
@@ -707,10 +707,10 @@ def test_stokes_i_descending_frequency_matches_ascending(
     model = cube.stokes_i * curve[:, None, None]
 
     def run(
-        freq: NDArray[np.float64],
-        q: NDArray[np.float64],
-        u: NDArray[np.float64],
-        m: NDArray[np.float64],
+        freq: NDArray[np.floating],
+        q: NDArray[np.floating],
+        u: NDArray[np.floating],
+        m: NDArray[np.floating],
     ) -> Any:
         return rmsynth_3d(
             chunked(q),
@@ -799,18 +799,18 @@ WIDE_FREQ = np.geomspace(50e6, 10e9, 125)
     ],
 )
 def test_model_is_usable_accepts_real_spectra(
-    freq: NDArray[np.float64], alpha: float
+    freq: NDArray[np.floating], alpha: float
 ) -> None:
     """A positive model is usable however wide the band or steep the spectrum."""
     assert model_is_usable((freq / freq.mean()) ** alpha)
 
 
 def at_snr(
-    model: NDArray[np.float64], error_arr: NDArray[np.float64], snr: float
-) -> NDArray[np.float64]:
+    model: NDArray[np.floating], error_arr: NDArray[np.floating], snr: float
+) -> NDArray[np.floating]:
     """`model` rescaled to sit at `snr` by `stokes_i_snr`."""
     scale = snr * np.median(error_arr) / np.sqrt(error_arr.size) / np.median(model)
-    return cast("NDArray[np.float64]", model * scale)
+    return cast("NDArray[np.floating]", model * scale)
 
 
 def test_noise_floor_accepts_a_barely_detected_real_spectrum() -> None:
@@ -876,7 +876,7 @@ def test_model_is_usable_rejects_a_model_that_dips_into_the_noise() -> None:
     ],
 )
 def test_model_is_usable_rejects_models_that_cannot_divide(
-    model: NDArray[np.float64],
+    model: NDArray[np.floating],
 ) -> None:
     assert not model_is_usable(model)
 
@@ -910,7 +910,10 @@ def test_unusable_model_blanks_the_pixel() -> None:
 def artefact_cube(
     feature_width: float, n_freq: int = 288
 ) -> tuple[
-    NDArray[np.float64], NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]
+    NDArray[np.floating],
+    NDArray[np.floating],
+    NDArray[np.floating],
+    NDArray[np.floating],
 ]:
     """A bright mid-band Stokes I feature with a faint polarised signal on top."""
     rng = np.random.default_rng(2026)

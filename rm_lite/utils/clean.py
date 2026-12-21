@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum, StrEnum
-from typing import Any, Literal, NamedTuple, TypeAlias, TypeVar, get_args
+from typing import Any, Literal, NamedTuple, TypeAlias, TypeVar, cast, get_args
 
 import numba
 import numpy as np
@@ -35,8 +35,6 @@ from rm_lite.utils.fitting import (
 )
 from rm_lite.utils.logging import TqdmToLogger, logger
 
-TQDM_OUT = TqdmToLogger(logger, level=logging.INFO)
-
 DType = TypeVar("DType", bound=np.generic)
 
 KernelType: TypeAlias = Literal["tapered_quad", "gaussian"]
@@ -54,13 +52,10 @@ class CleanState(StrEnum):
 
 @dataclass
 class CleanProgress:
-    """Whether a CLEAN loop is still converging, diverging, or cleaning noise.
+    """Whether a CLEAN loop is converging, diverging, or cleaning noise.
 
-    Divergence follows CASA tclean: the peak is taken over the whole spectrum,
-    never the masked part, which fluctuates as the mask grows.
-
-    `stall_patience` of 0 leaves the stall test off, for a loop whose peak
-    falls too slowly per iteration for it to mean anything.
+    Divergence follows CASA tclean, on the peak of the whole spectrum. A
+    `stall_patience` of 0 turns the stall test off.
     """
 
     model_fdf_spectrum: NDArray[np.complexfloating]
@@ -101,15 +96,11 @@ class RMCleanResults(NamedTuple):
     model_fdf_arr: NDArray[np.complexfloating]
     """The clean components cube"""
     clean_iter_arr: NDArray[np.int64]
-    """CLEAN iterations per pixel. Single-scale: minor iterations (one component
-    each). Multiscale: minor cycles (scale re-selections); see
-    `sub_minor_iter_arr` for the comparable component count."""
+    """CLEAN iterations per pixel; minor cycles when multiscale"""
     resid_fdf_arr: NDArray[np.complexfloating]
     """The residual Faraday dispersion function cube"""
     sub_minor_iter_arr: NDArray[np.int64]
-    """Total component-placement steps per pixel: single-scale equals
-    `clean_iter_arr`; multiscale sums the sub-minor (per-scale Hogbom) iterations
-    over all minor cycles. This is the count comparable to single-scale."""
+    """Components placed per pixel, comparable between single and multiscale"""
 
 
 class CleanLoopResults(NamedTuple):
@@ -125,40 +116,20 @@ class CleanLoopResults(NamedTuple):
     """The number of iterations"""
 
 
-class MinorLoopResults(NamedTuple):
-    """Results of the RM-CLEAN minor loop"""
-
-    resid_fdf_spectrum: NDArray[np.complexfloating]
-    """The residual Faraday dispersion function cube"""
-    resid_fdf_spectrum_mask: np.ma.MaskedArray
-    """The masked residual Faraday dispersion function cube"""
-    model_fdf_spectrum: NDArray[np.complexfloating]
-    """The clean components cube"""
-    iter_count: int
-    """The number of iterations"""
-
-
-PER_PIXEL_CLEAN_FIELDS = ("mask", "threshold", "fdf_noise")
-"""`RMCleanOptions` fields that take a per-pixel map as well as a scalar."""
-
-
 @dataclass(frozen=True, kw_only=True, slots=True)
 class RMCleanOptions:
     """Options for RM-CLEAN, shared by the 1D and 3D tools"""
 
-    mask: float | NDArray[np.float64]
-    """Masking threshold - pixels below this value are not cleaned. A scalar, or
-    a per-pixel map shaped like the FDF's spatial axes."""
-    threshold: float | NDArray[np.float64]
-    """Cleaning threshold - stop when all pixels are below this value. A scalar,
-    or a per-pixel map shaped like the FDF's spatial axes."""
+    mask: float | NDArray[np.floating]
+    """Amplitude below which nothing is cleaned; scalar or per-pixel map"""
+    threshold: float | NDArray[np.floating]
+    """Peak amplitude at which CLEAN stops; scalar or per-pixel map"""
     max_iter: int = 100_000
     """Maximum clean iterations"""
     gain: float = 0.1
     """Clean loop gain"""
-    fdf_noise: float | NDArray[np.float64] | None = None
-    """Theoretical FDF noise; enables the adaptive off-source auto-mask when set.
-    A scalar, or a per-pixel map shaped like the FDF's spatial axes."""
+    fdf_noise: float | NDArray[np.floating] | None = None
+    """FDF noise, turns on the adaptive mask; scalar or per-pixel map"""
     cycle_factor: float = 0.1
     """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
     noise_samples: int | None = 256
@@ -176,79 +147,35 @@ class RMCleanOptions:
 
 
 class MinorLoopArrays(NamedTuple):
-    """Arrays for the RM-CLEAN minor loop"""
-
-    resid_fdf_spectrum_mask: np.ma.MaskedArray
-    """Residual Faraday dispersion function spectrum"""
-    phi_arr_radm2: NDArray[np.float64]
-    """Faraday depth array in rad/m^2"""
-    phi_double_arr_radm2: NDArray[np.float64]
-    """Double-length Faraday depth array in rad/m^2"""
-    rmsf_spectrum: NDArray[np.complexfloating]
-    """RMSF spectrum"""
-    rmsf_fwhm: float
-    """FWHM of the RMSF"""
-
-
-@dataclass(frozen=True, kw_only=True, slots=True)
-class MinorLoopOptions:
-    """Options for the RM-CLEAN minor loop"""
-
-    max_iter: int
-    """Maximum number of iterations"""
-    gain: float
-    """Loop gain"""
-    mask_threshold: float
-    """Amplitude below which a channel is not cleaned"""
-    stopping_threshold: float
-    """Peak amplitude at which the loop stops"""
-    start_iter: int = 0
-    """Starting iteration"""
-    update_mask: bool = True
-    """Update the mask after each iteration"""
-    noise: float | None = None
-    """FDF noise floor for the adaptive off-source auto-mask; None disables it
-    (fixed mask, legacy behaviour)."""
-    stall_iters: int = 300
-    """Iterations without progress before the adaptive mask adds the global peak"""
-    cycle_factor: float = 0.1
-    """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
-    noise_samples: int | None = 256
-    """Most off-source channels for the adaptive mask's noise estimate; None for all"""
-    clark: bool = True
-    """Clark minor cycles: subtract within the adaptive mask, elsewhere at each regrowth"""
-
-
-class MinorLoopBatchArrays(NamedTuple):
-    """Arrays for the RM-CLEAN minor loop over a stack of spectra"""
+    """Arrays for the RM-CLEAN minor loop, one spectrum per row"""
 
     resid_fdf_arr_mask: np.ma.MaskedArray
     """Residual spectra, one per row; masked channels are not cleaned"""
-    phi_arr_radm2: NDArray[np.float64]
+    phi_arr_radm2: NDArray[np.floating]
     """Faraday depth array in rad/m^2"""
-    phi_double_arr_radm2: NDArray[np.float64]
+    phi_double_arr_radm2: NDArray[np.floating]
     """Double-length Faraday depth array in rad/m^2"""
     rmsf_arr: NDArray[np.complexfloating]
     """RMSF shared by every spectrum (1D), or one per row (2D)"""
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
-class MinorLoopBatchOptions:
-    """`MinorLoopOptions` for a stack of spectra, one value or one per spectrum"""
+class MinorLoopOptions:
+    """Options for the RM-CLEAN minor loop, each one value or one per spectrum"""
 
     max_iter: int
     """Maximum number of iterations"""
     gain: float
     """Loop gain"""
-    mask_threshold: float | NDArray[np.float64]
+    mask_threshold: float | NDArray[np.floating]
     """Amplitude below which a channel is not cleaned"""
-    stopping_threshold: float | NDArray[np.float64]
+    stopping_threshold: float | NDArray[np.floating]
     """Peak amplitude at which the loop stops"""
     start_iter: int | NDArray[np.int64] = 0
     """Starting iteration"""
     update_mask: bool = True
     """Update the mask after each iteration"""
-    noise: float | NDArray[np.float64] | None = None
+    noise: float | NDArray[np.floating] | None = None
     """FDF noise for the adaptive off-source auto-mask; None keeps the mask fixed"""
     stall_iters: int = 300
     """Iterations without progress before the adaptive mask adds the global peak"""
@@ -259,14 +186,11 @@ class MinorLoopBatchOptions:
     clark: bool = True
     """Clark minor cycles: subtract within the adaptive mask, elsewhere at each regrowth"""
     parallel: bool = False
-    """Clean the spectra on numba's threads, for a caller that is not already
-    parallel. Inside dask tasks leave it off: dask's threads over blocks are
-    faster, and numba's workqueue threading layer aborts on launches from
-    several threads."""
+    """Clean on numba's threads; leave off inside dask tasks"""
 
 
-class MinorLoopBatchResults(NamedTuple):
-    """Results of the RM-CLEAN minor loop over a stack of spectra"""
+class MinorLoopResults(NamedTuple):
+    """Results of the RM-CLEAN minor loop, one spectrum per row"""
 
     resid_fdf_arr: NDArray[np.complexfloating]
     """Residual spectra, one per row"""
@@ -284,20 +208,18 @@ def shift_rmsf(
     n_phi_pad: int,
     max_rmsf_index: int,
 ) -> NDArray[np.complexfloating]:
-    """Roll the double-length RMSF so its peak sits at FDF channel `fdf_index`,
-    then clip to FDF length.
+    """The double-length RMSF rolled to peak at FDF channel `fdf_index`, clipped to FDF length.
 
-    Shared shift-and-subtract primitive (Hogbom and multiscale); assumes integer
-    shifts and a symmetric RMSF.
+    Assumes integer shifts and a symmetric RMSF.
 
     Args:
         rmsf_spectrum (NDArray[np.complexfloating]): Double-length RMSF.
-        fdf_index (int): Target FDF channel for the RMSF peak.
-        n_phi_pad (int): Half the length difference between the double and FDF axes.
+        fdf_index (int): FDF channel for the RMSF peak.
+        n_phi_pad (int): Half the length difference between the two axes.
         max_rmsf_index (int): Index of the RMSF peak.
 
     Returns:
-        NDArray[np.complexfloating]: RMSF shifted to `fdf_index`, clipped to FDF length.
+        NDArray[np.complexfloating]: The shifted, clipped RMSF.
     """
     fdf_len = len(rmsf_spectrum) - 2 * n_phi_pad
     return np.array(_rmsf_window(rmsf_spectrum, fdf_index, fdf_len, max_rmsf_index))
@@ -309,12 +231,7 @@ def _rmsf_window(
     fdf_len: int,
     max_rmsf_index: int,
 ) -> NDArray[np.complexfloating]:
-    """`shift_rmsf` as a view of `rmsf_spectrum` where it does not wrap.
-
-    Rolling the RMSF by `fdf_index + n_phi_pad - max_rmsf_index` and clipping
-    `n_phi_pad` off each end leaves `rmsf[(j + max_rmsf_index - fdf_index) mod len]`,
-    a contiguous slice unless it runs off the end.
-    """
+    """`shift_rmsf` as a view of `rmsf_spectrum`, where it does not wrap."""
     start = (max_rmsf_index - fdf_index) % len(rmsf_spectrum)
     stop = start + fdf_len
     if stop <= len(rmsf_spectrum):
@@ -339,42 +256,11 @@ class HogbomStop(IntEnum):
     """`start_iter` was already past `max_iter`"""
 
 
-class HogbomOptions(NamedTuple):
-    """`MinorLoopOptions` as numba can take them"""
+class HogbomSettings(NamedTuple):
+    """Settings for the compiled Hogbom loop, shared by every spectrum"""
 
     gain: float
-    """Loop gain, in the residual's real dtype"""
-    stopping_threshold: float
-    """Peak amplitude at which the loop stops"""
-    mask_threshold: float
-    """Amplitude below which a channel is not cleaned"""
-    update_mask: bool
-    """Update the mask as the loop goes"""
-    adaptive: bool
-    """Grow the mask from a seed against the off-source noise"""
-    noise: float
-    """FDF noise for the adaptive mask"""
-    stall_iters: int
-    """Iterations without progress before the adaptive mask seeds the global peak"""
-    cycle_factor: float
-    """Regrow the adaptive mask when the peak falls to this fraction of its last value"""
-    noise_samples: int
-    """Most off-source channels for the adaptive mask's noise estimate; 0 for all"""
-    clark: bool
-    """Clark minor cycles"""
-    start_iter: int
-    """Starting iteration"""
-    max_iter: int
-    """Maximum number of iterations"""
-    divergence_fraction: float
-    """Rise of the residual peak over its lowest that counts as diverging"""
-
-
-class _HogbomSettings(NamedTuple):
-    """The `HogbomOptions` shared by every spectrum of a batch"""
-
-    gain: float
-    """Loop gain, in the residual's real dtype"""
+    """Loop gain, in the residuals' real dtype"""
     update_mask: bool
     """Update the mask as the loop goes"""
     adaptive: bool
@@ -393,8 +279,8 @@ class _HogbomSettings(NamedTuple):
     """Rise of the residual peak over its lowest that counts as diverging"""
 
 
-class _HogbomBatch(NamedTuple):
-    """Spectra for the Hogbom loop, one per row, with their own thresholds"""
+class HogbomBatch(NamedTuple):
+    """Spectra for the compiled Hogbom loop, one per row"""
 
     resid: NDArray[np.complexfloating]
     """Residuals, copies of `resid_start`, cleaned in place"""
@@ -406,33 +292,18 @@ class _HogbomBatch(NamedTuple):
     """Double-length RMSFs: one row for every spectrum, or one each"""
     max_rmsf_index: NDArray[np.int64]
     """Index of each RMSF's peak"""
-    stopping_threshold: NDArray[np.float64]
+    stopping_threshold: NDArray[np.floating]
     """Peak amplitude at which each loop stops"""
-    mask_threshold: NDArray[np.float64]
+    mask_threshold: NDArray[np.floating]
     """Amplitude below which a channel is not cleaned"""
-    noise: NDArray[np.float64]
+    noise: NDArray[np.floating]
     """FDF noise for the adaptive mask"""
     start_iter: NDArray[np.int64]
     """Starting iteration"""
 
 
-class _HogbomSpectrum(NamedTuple):
-    """One spectrum for the Hogbom loop"""
-
-    resid: NDArray[np.complexfloating]
-    """Residual, cleaned in place"""
-    resid_start: NDArray[np.complexfloating]
-    """Residual to start from"""
-    mask_original: NDArray[np.bool_]
-    """Channels that may be cleaned"""
-    rmsf: NDArray[np.complexfloating]
-    """Double-length RMSF"""
-    max_rmsf_index: int
-    """Index of the RMSF peak"""
-
-
-class _LoopResults(NamedTuple):
-    """`hogbom_minor_loop` on one spectrum"""
+class HogbomLoopResults(NamedTuple):
+    """One pass of `hogbom_minor_loop` or `clark_minor_loop`"""
 
     model: NDArray[np.complexfloating]
     """Clean components"""
@@ -446,25 +317,8 @@ class _LoopResults(NamedTuple):
     """Iteration it was seen at"""
 
 
-class _HogbomSpectrumResults(NamedTuple):
-    """`minor_loop_spectrum` on one spectrum"""
-
-    model: NDArray[np.complexfloating]
-    """Clean components"""
-    mask: NDArray[np.bool_]
-    """Final mask"""
-    iter_count: int
-    """Iterations"""
-    stop: int
-    """`HogbomStop`"""
-    best_peak: float
-    """Lowest peak of the whole residual"""
-    n_start: int
-    """Channels in the starting mask"""
-
-
-class _HogbomBatchResults(NamedTuple):
-    """`_HogbomSpectrumResults` for a stack of spectra, one per row"""
+class HogbomBatchResults(NamedTuple):
+    """The compiled Hogbom loop's results, one row per spectrum, filled in place"""
 
     model: NDArray[np.complexfloating]
     """Clean components"""
@@ -474,7 +328,7 @@ class _HogbomBatchResults(NamedTuple):
     """Iterations"""
     stop: NDArray[np.int64]
     """`HogbomStop`"""
-    best_peak: NDArray[np.float64]
+    best_peak: NDArray[np.floating]
     """Lowest peak of the whole residual"""
     n_start: NDArray[np.int64]
     """Channels in the starting mask"""
@@ -629,26 +483,25 @@ def seed_index(
 
 @numba.njit(cache=True, nogil=True)  # type: ignore[misc]
 def _grow_adaptive_mask(
-    spectrum: _HogbomSpectrum, mask: NDArray[np.bool_], options: HogbomOptions
+    batch: HogbomBatch, settings: HogbomSettings, spec: int, mask: NDArray[np.bool_]
 ) -> None:
-    """Grow the adaptive mask in place.
+    """Grow the adaptive mask in place, into touching channels above the threshold.
 
-    Uses a mask threshold raised by how far sidelobes lift the off-source RMS
-    over the noise, and grows the region (it only grows) into touching channels
-    above it. Growing only by touch keeps it from jumping RMSF nulls onto
-    sidelobe islands.
+    The threshold is raised by how far sidelobes lift the off-source RMS. Growing
+    only by touch keeps the mask off sidelobes beyond the RMSF nulls.
 
     Args:
-        spectrum (_HogbomSpectrum): The spectrum being cleaned.
+        batch (HogbomBatch): The spectra being cleaned.
+        settings (HogbomSettings): Loop settings.
+        spec (int): Row of `batch` to grow the mask of.
         mask (NDArray[np.bool_]): Clean region, grown in place.
-        options (HogbomOptions): Loop options.
     """
-    resid, mask_original = spectrum.resid, spectrum.mask_original
-    noise = options.noise
+    resid, mask_original = batch.resid[spec], batch.mask_original[spec]
+    noise = batch.noise[spec]
     ratio = (
-        offsource_rms(resid, mask, options.noise_samples) / noise if noise > 0 else 1.0
+        offsource_rms(resid, mask, settings.noise_samples) / noise if noise > 0 else 1.0
     )
-    threshold = options.mask_threshold * max(1.0, ratio)
+    threshold = batch.mask_threshold[spec] * max(1.0, ratio)
     grown = mask.copy()
     for chan in range(resid.size):
         touches = (
@@ -663,28 +516,33 @@ def _grow_adaptive_mask(
 
 @numba.njit(cache=True, nogil=True)  # type: ignore[misc]
 def hogbom_minor_loop(
-    spectrum: _HogbomSpectrum,
+    batch: HogbomBatch,
+    settings: HogbomSettings,
+    spec: int,
     mask: NDArray[np.bool_],
-    options: HogbomOptions,
     stop_iter: int,
-) -> _LoopResults:
+) -> HogbomLoopResults:
     """Hogbom iterations from a starting mask, in place, until the loop stops.
 
     Args:
-        spectrum (_HogbomSpectrum): The spectrum, cleaned in place.
+        batch (HogbomBatch): The spectra, cleaned in place.
+        settings (HogbomSettings): Loop settings.
+        spec (int): Row of `batch` to clean.
         mask (NDArray[np.bool_]): Starting clean region, updated in place.
-        options (HogbomOptions): Loop options.
-        stop_iter (int): Iteration to stop at: `options.max_iter`, or earlier
+        stop_iter (int): Iteration to stop at: `settings.max_iter`, or earlier
             for the rerun after divergence.
 
     Returns:
-        _LoopResults: Model, iterations, why it stopped, and the lowest peak of
+        HogbomLoopResults: Model, iterations, why it stopped, and the lowest peak of
             the whole residual and its iteration.
     """
-    resid, mask_original, rmsf = spectrum.resid, spectrum.mask_original, spectrum.rmsf
-    adaptive_mask_update = options.update_mask and options.adaptive
-    threshold_mask_update = options.update_mask and not options.adaptive
-    mask_threshold = options.mask_threshold
+    resid, mask_original = batch.resid[spec], batch.mask_original[spec]
+    rmsf_row = spec if batch.rmsf.shape[0] > 1 else 0
+    rmsf, max_rmsf_index = batch.rmsf[rmsf_row], batch.max_rmsf_index[rmsf_row]
+    stopping_threshold = batch.stopping_threshold[spec]
+    mask_threshold = batch.mask_threshold[spec]
+    adaptive_mask_update = settings.update_mask and settings.adaptive
+    threshold_mask_update = settings.update_mask and not settings.adaptive
     # A NaN threshold stays NaN, so no channel clears it, as in NumPy
     threshold_sq = -1.0 if mask_threshold < 0 else mask_threshold * mask_threshold
     # Only a blank spectrum skips the divergence checks, and its NaN peaks never
@@ -692,7 +550,7 @@ def hogbom_minor_loop(
     # about 10% faster with it
     guard_divergence = np.isfinite(resid).any()
     model = np.zeros_like(resid)
-    iter_count = options.start_iter
+    iter_count = batch.start_iter[spec]
     stop = HogbomStop.NOT_STARTED
     best_peak, best_iter = np.inf, -1
     last_recompute_peak, last_recompute_iter = np.inf, iter_count
@@ -707,13 +565,13 @@ def hogbom_minor_loop(
             stop = HogbomStop.MAX_ITER
             break
         peak = np.sqrt(peaks.mask_sq)
-        if peak < options.stopping_threshold:
+        if peak < stopping_threshold:
             # Adaptive only: the region is exhausted, so the main source and its
             # sidelobes are gone, and anything still above the mask floor is
             # real emission. Start a new region there instead of stopping.
             seed = (
                 seed_index(resid, mask_original, mask_threshold)
-                if options.adaptive
+                if settings.adaptive
                 else -1
             )
             if seed < 0:
@@ -735,7 +593,7 @@ def hogbom_minor_loop(
         global_peak = np.sqrt(peaks.global_sq) if peaks.global_sq >= 0 else np.nan
         if (
             guard_divergence
-            and global_peak - best_peak > options.divergence_fraction * best_peak
+            and global_peak - best_peak > settings.divergence_fraction * best_peak
         ):
             stop = HogbomStop.DIVERGED
             break
@@ -744,7 +602,7 @@ def hogbom_minor_loop(
 
         # Add the component, and subtract its RMSF: at channel `chan` that is
         # rmsf[chan + max_rmsf_index - peak channel], wrapping round
-        component = options.gain * resid[peaks.mask_index]
+        component = settings.gain * resid[peaks.mask_index]
         model[peaks.mask_index] += component
         peaks = find_peaks(
             resid,
@@ -752,18 +610,18 @@ def hogbom_minor_loop(
             mask_original,
             rmsf,
             component,
-            (spectrum.max_rmsf_index - peaks.mask_index) % rmsf.size,
+            (max_rmsf_index - peaks.mask_index) % rmsf.size,
             threshold_sq,
             True,
             threshold_mask_update,
         )
         # Each time the peak falls to cycle_factor of its last value, or stalls, regrow
         # the adaptive mask
-        stalled = iter_count - last_recompute_iter >= options.stall_iters
+        stalled = iter_count - last_recompute_iter >= settings.stall_iters
         if adaptive_mask_update and (
-            peak < options.cycle_factor * last_recompute_peak or stalled
+            peak < settings.cycle_factor * last_recompute_peak or stalled
         ):
-            _grow_adaptive_mask(spectrum, mask, options)
+            _grow_adaptive_mask(batch, settings, spec, mask)
             # A stalled peak is held up by the sidelobes of a brighter source
             # the growth cannot reach across a null, so seed that one too. A
             # noise-like residual clears no floor and seeds nothing, so a
@@ -777,41 +635,45 @@ def hogbom_minor_loop(
             )
         iter_count += 1
 
-    return _LoopResults(model, iter_count, stop, best_peak, best_iter)
+    return HogbomLoopResults(model, iter_count, stop, best_peak, best_iter)
 
 
 @numba.njit(cache=True, nogil=True)  # type: ignore[misc]
 def clark_minor_loop(
-    spectrum: _HogbomSpectrum,
+    batch: HogbomBatch,
+    settings: HogbomSettings,
+    spec: int,
     mask: NDArray[np.bool_],
-    options: HogbomOptions,
     stop_iter: int,
-) -> _LoopResults:
+) -> HogbomLoopResults:
     """`hogbom_minor_loop` with Clark minor cycles, for the adaptive mask.
 
-    Between regrowths components are subtracted within the mask only, and from
-    the rest of the spectrum at the next regrowth. The components are Hogbom's;
-    divergence is checked at each regrowth instead of each iteration.
+    Components are subtracted within the mask, and from the rest of the spectrum
+    at each regrowth, when divergence is also checked.
 
     Args:
-        spectrum (_HogbomSpectrum): The spectrum, cleaned in place. Finite.
+        batch (HogbomBatch): As `hogbom_minor_loop`; row `spec` is finite.
+        settings (HogbomSettings): As `hogbom_minor_loop`, with the adaptive mask.
+        spec (int): Row of `batch` to clean.
         mask (NDArray[np.bool_]): Starting clean region, updated in place.
-        options (HogbomOptions): Loop options, with the adaptive mask.
         stop_iter (int): Iteration to stop at.
 
     Returns:
-        _LoopResults: As `hogbom_minor_loop`.
+        HogbomLoopResults: As `hogbom_minor_loop`.
     """
-    resid, mask_original, rmsf = spectrum.resid, spectrum.mask_original, spectrum.rmsf
+    resid, mask_original = batch.resid[spec], batch.mask_original[spec]
+    rmsf_row = spec if batch.rmsf.shape[0] > 1 else 0
+    rmsf, max_rmsf_index = batch.rmsf[rmsf_row], batch.max_rmsf_index[rmsf_row]
+    stopping_threshold = batch.stopping_threshold[spec]
+    mask_threshold = batch.mask_threshold[spec]
     n_chan, n_rmsf = resid.size, rmsf.size
-    mask_threshold = options.mask_threshold
     threshold_sq = -1.0 if mask_threshold < 0 else mask_threshold * mask_threshold
     model = np.zeros_like(resid)
     pending = np.zeros_like(resid)
     touched = np.empty(n_chan, dtype=np.int64)
     window = np.empty(n_chan, dtype=np.int64)
     in_window = np.zeros(n_chan, dtype=np.bool_)
-    iter_count = options.start_iter
+    iter_count = batch.start_iter[spec]
     stop = HogbomStop.NOT_STARTED
     best_peak, best_iter = np.inf, -1
     last_recompute_peak, last_recompute_iter = np.inf, iter_count
@@ -826,12 +688,12 @@ def clark_minor_loop(
             stop = HogbomStop.MAX_ITER
             break
         global_peak = np.sqrt(peaks.global_sq)
-        if global_peak - best_peak > options.divergence_fraction * best_peak:
+        if global_peak - best_peak > settings.divergence_fraction * best_peak:
             stop = HogbomStop.DIVERGED
             break
         if global_peak < best_peak:
             best_peak, best_iter = global_peak, iter_count
-        if np.sqrt(peaks.mask_sq) < options.stopping_threshold:
+        if np.sqrt(peaks.mask_sq) < stopping_threshold:
             seed = seed_index(resid, mask_original, mask_threshold)
             if seed < 0:
                 stop = HogbomStop.THRESHOLD
@@ -867,24 +729,24 @@ def clark_minor_loop(
                     if amp_sq > peak_sq:
                         peak_sq, peak_index = amp_sq, chan
             peak = np.sqrt(peak_sq)
-            if peak_index < 0 or peak < options.stopping_threshold:
+            if peak_index < 0 or peak < stopping_threshold:
                 break
             # Diverging: let the major cycle check the whole spectrum
-            if peak - best_peak > options.divergence_fraction * best_peak:
+            if peak - best_peak > settings.divergence_fraction * best_peak:
                 break
-            component = options.gain * resid[peak_index]
+            component = settings.gain * resid[peak_index]
             model[peak_index] += component
             if pending[peak_index] == 0:
                 touched[n_touched] = peak_index
                 n_touched += 1
             pending[peak_index] += component
-            start = (spectrum.max_rmsf_index - peak_index) % n_rmsf
+            start = (max_rmsf_index - peak_index) % n_rmsf
             for k in range(n_window):
                 chan = window[k]
                 resid[chan] -= component * rmsf[(chan + start) % n_rmsf]
-            stalled = iter_count - last_recompute_iter >= options.stall_iters
+            stalled = iter_count - last_recompute_iter >= settings.stall_iters
             iter_count += 1
-            if peak < options.cycle_factor * last_recompute_peak or stalled:
+            if peak < settings.cycle_factor * last_recompute_peak or stalled:
                 last_recompute_peak, last_recompute_iter = peak, iter_count - 1
                 regrow = True
                 break
@@ -892,14 +754,14 @@ def clark_minor_loop(
         # Major cycle: subtract from the rest, then regrow
         for t in range(n_touched):
             index = touched[t]
-            start = (spectrum.max_rmsf_index - index) % n_rmsf
+            start = (max_rmsf_index - index) % n_rmsf
             amount = pending[index]
             for chan in range(n_chan):
                 if not in_window[chan]:
                     resid[chan] -= amount * rmsf[(chan + start) % n_rmsf]
             pending[index] = 0
         if regrow:
-            _grow_adaptive_mask(spectrum, mask, options)
+            _grow_adaptive_mask(batch, settings, spec, mask)
             seed = seed_index(resid, mask_original, mask_threshold) if stalled else -1
             if seed >= 0:
                 mask[seed] = True
@@ -907,169 +769,84 @@ def clark_minor_loop(
             resid, mask, mask_original, rmsf, 0j, 0, threshold_sq, False, False
         )
 
-    return _LoopResults(model, iter_count, stop, best_peak, best_iter)
+    return HogbomLoopResults(model, iter_count, stop, best_peak, best_iter)
 
 
 @numba.njit(cache=True, nogil=True)  # type: ignore[misc]
 def minor_loop_spectrum(
-    spectrum: _HogbomSpectrum, options: HogbomOptions
-) -> _HogbomSpectrumResults:
+    batch: HogbomBatch, settings: HogbomSettings, results: HogbomBatchResults, spec: int
+) -> None:
     """Hogbom minor loop over one spectrum: the compiled body of `minor_loop`.
 
-    Args:
-        spectrum (_HogbomSpectrum): The spectrum; `resid` is a copy of
-            `resid_start`, cleaned in place.
-        options (HogbomOptions): Loop options.
+    On divergence the residual and model are those at the lowest peak.
 
-    Returns:
-        _HogbomSpectrumResults: Model, final mask, iterations, why it stopped, lowest
-            residual peak and starting mask size. On divergence the residual and
-            model are those at the lowest peak.
+    Args:
+        batch (HogbomBatch): The spectra; row `spec` is cleaned in place.
+        settings (HogbomSettings): Loop settings.
+        results (HogbomBatchResults): Row `spec` is filled in place.
+        spec (int): Row to clean.
     """
-    if options.update_mask and options.adaptive:
+    resid, mask_original = batch.resid[spec], batch.mask_original[spec]
+    if settings.update_mask and settings.adaptive:
         # Start tight (seed only) so the RMSF sidelobe ringing sits off-source
         # and inflates the MAD; the incoming mask is the cap the mask grows in.
-        mask = np.zeros(spectrum.resid.size, dtype=np.bool_)
-        seed = seed_index(
-            spectrum.resid, spectrum.mask_original, options.mask_threshold
-        )
+        mask = np.zeros(resid.size, dtype=np.bool_)
+        seed = seed_index(resid, mask_original, batch.mask_threshold[spec])
         if seed >= 0:
             mask[seed] = True
     else:
-        mask = spectrum.mask_original.copy()
+        mask = mask_original.copy()
     mask_start = mask.copy()
     # A NaN spreads to every channel, which only Hogbom follows
     clark = (
-        options.clark
-        and options.update_mask
-        and options.adaptive
-        and bool(np.isfinite(spectrum.resid).all())
+        settings.clark
+        and settings.update_mask
+        and settings.adaptive
+        and bool(np.isfinite(resid).all())
     )
     if clark:
-        loop = clark_minor_loop(spectrum, mask, options, options.max_iter)
+        loop = clark_minor_loop(batch, settings, spec, mask, settings.max_iter)
     else:
-        loop = hogbom_minor_loop(spectrum, mask, options, options.max_iter)
+        loop = hogbom_minor_loop(batch, settings, spec, mask, settings.max_iter)
     model = loop.model
     if loop.stop == HogbomStop.DIVERGED:
         # The loop is deterministic, so the state at the lowest peak is a rerun
         # that stops at the iteration it was seen at.
-        spectrum.resid[:] = spectrum.resid_start
+        resid[:] = batch.resid_start[spec]
+        mask_rerun = mask_start.copy()
         if clark:
             model = clark_minor_loop(
-                spectrum, mask_start.copy(), options, loop.best_iter
+                batch, settings, spec, mask_rerun, loop.best_iter
             ).model
         else:
             model = hogbom_minor_loop(
-                spectrum, mask_start.copy(), options, loop.best_iter
+                batch, settings, spec, mask_rerun, loop.best_iter
             ).model
-    return _HogbomSpectrumResults(
-        model,
-        mask,
-        loop.iter_count,
-        loop.stop,
-        loop.best_peak,
-        int(np.count_nonzero(mask_start)),
-    )
+    results.model[spec] = model
+    results.mask[spec] = mask
+    results.iter_count[spec] = loop.iter_count
+    results.stop[spec] = loop.stop
+    results.best_peak[spec] = loop.best_peak
+    results.n_start[spec] = np.count_nonzero(mask_start)
 
 
 @numba.njit(cache=True, nogil=True)  # type: ignore[misc]
 def _minor_loop_spectra(
-    batch: _HogbomBatch,
-    settings: _HogbomSettings,
-    results: _HogbomBatchResults,
-    first: int,
-    last: int,
+    batch: HogbomBatch, settings: HogbomSettings, results: HogbomBatchResults
 ) -> None:
-    """`minor_loop_spectrum` on spectra (rows) `first` to `last - 1`, in turn.
-
-    Args:
-        batch (_HogbomBatch): Spectra, RMSFs and per-spectrum thresholds.
-        settings (_HogbomSettings): Settings for every spectrum.
-        results (_HogbomBatchResults): Filled in place.
-        first (int): First spectrum to clean.
-        last (int): One past the last spectrum to clean.
-    """
-    for spec in range(first, last):
-        row = spec if batch.rmsf.shape[0] > 1 else 0
-        result = minor_loop_spectrum(
-            _HogbomSpectrum(
-                resid=batch.resid[spec],
-                resid_start=batch.resid_start[spec],
-                mask_original=batch.mask_original[spec],
-                rmsf=batch.rmsf[row],
-                max_rmsf_index=batch.max_rmsf_index[row],
-            ),
-            HogbomOptions(
-                gain=settings.gain,
-                stopping_threshold=batch.stopping_threshold[spec],
-                mask_threshold=batch.mask_threshold[spec],
-                update_mask=settings.update_mask,
-                adaptive=settings.adaptive,
-                noise=batch.noise[spec],
-                stall_iters=settings.stall_iters,
-                cycle_factor=settings.cycle_factor,
-                noise_samples=settings.noise_samples,
-                clark=settings.clark,
-                start_iter=batch.start_iter[spec],
-                max_iter=settings.max_iter,
-                divergence_fraction=settings.divergence_fraction,
-            ),
-        )
-        results.model[spec] = result.model
-        results.mask[spec] = result.mask
-        results.iter_count[spec] = result.iter_count
-        results.stop[spec] = result.stop
-        results.best_peak[spec] = result.best_peak
-        results.n_start[spec] = result.n_start
+    """`minor_loop_spectrum` on every spectrum, in turn."""
+    for spec in range(batch.resid.shape[0]):
+        minor_loop_spectrum(batch, settings, results, spec)
 
 
 @numba.njit(cache=True, nogil=True, parallel=True)  # type: ignore[misc]
 def _minor_loop_spectra_parallel(
-    batch: _HogbomBatch, settings: _HogbomSettings, results: _HogbomBatchResults
+    batch: HogbomBatch, settings: HogbomSettings, results: HogbomBatchResults
 ) -> None:
-    """`_minor_loop_spectra` over every spectrum, spread over numba's threads.
-
-    Args:
-        batch (_HogbomBatch): As `_minor_loop_spectra`.
-        settings (_HogbomSettings): As `_minor_loop_spectra`.
-        results (_HogbomBatchResults): As `_minor_loop_spectra`.
-    """
+    """`minor_loop_spectrum` on every spectrum, spread over numba's threads."""
     for spec in numba.prange(batch.resid.shape[0]):
-        _minor_loop_spectra(batch, settings, results, spec, spec + 1)
-
-
-def minor_loop(
-    minor_loop_arrays: MinorLoopArrays,
-    minor_loop_options: MinorLoopOptions,
-) -> MinorLoopResults:
-    """Hogbom minor loop: shift-subtract the RMSF at each residual peak within the
-    mask until the peak drops below `threshold` (or max_iter).
-
-    Args:
-        minor_loop_arrays (MinorLoopArrays): Masked residual, phi axes, RMSF, FWHM.
-        minor_loop_options (MinorLoopOptions): Gain, mask, threshold, max_iter, mask update.
-
-    Raises:
-        ValueError: If the RMSF, clipped to the FDF axis, is not as long as the residual.
-
-    Returns:
-        MinorLoopResults: Clean, residual, model, masked residual, and iteration count.
-    """
-    results = minor_loop_batch(
-        MinorLoopBatchArrays(
-            resid_fdf_arr_mask=minor_loop_arrays.resid_fdf_spectrum_mask[np.newaxis],
-            phi_arr_radm2=minor_loop_arrays.phi_arr_radm2,
-            phi_double_arr_radm2=minor_loop_arrays.phi_double_arr_radm2,
-            rmsf_arr=minor_loop_arrays.rmsf_spectrum,
-        ),
-        MinorLoopBatchOptions(**dataclasses.asdict(minor_loop_options)),
-    )
-    return MinorLoopResults(
-        resid_fdf_spectrum=results.resid_fdf_arr[0],
-        resid_fdf_spectrum_mask=results.resid_fdf_arr_mask[0],
-        model_fdf_spectrum=results.model_fdf_arr[0],
-        iter_count=int(results.iter_count_arr[0]),
-    )
+        # The prange index is unsigned, which numba mixes with int64 as float64
+        minor_loop_spectrum(batch, settings, results, np.int64(spec))
 
 
 def _check_per_spectrum(options: dict[str, Any], n_spectra: int) -> None:
@@ -1091,21 +868,22 @@ def _check_per_spectrum(options: dict[str, Any], n_spectra: int) -> None:
             raise ValueError(msg)
 
 
-def minor_loop_batch(
-    minor_loop_arrays: MinorLoopBatchArrays,
-    minor_loop_options: MinorLoopBatchOptions,
-) -> MinorLoopBatchResults:
-    """`minor_loop` over a stack of spectra in one call, with the same results.
+def minor_loop(
+    minor_loop_arrays: MinorLoopArrays,
+    minor_loop_options: MinorLoopOptions,
+) -> MinorLoopResults:
+    """Hogbom minor loop over a stack of spectra: subtract the RMSF at each
+    residual peak within the mask until the peak falls below the threshold.
 
     Args:
-        minor_loop_arrays (MinorLoopBatchArrays): Masked residuals, phi axes, RMSF(s).
-        minor_loop_options (MinorLoopBatchOptions): Gain, thresholds, noise, max_iter.
+        minor_loop_arrays (MinorLoopArrays): Masked residuals, Faraday depths, RMSFs.
+        minor_loop_options (MinorLoopOptions): Gain, thresholds, noise, max_iter.
 
     Raises:
         ValueError: If the arrays or per-spectrum options do not line up.
 
     Returns:
-        MinorLoopBatchResults: Residuals, models, final masks and iteration counts.
+        MinorLoopResults: Residuals, models, final masks and iteration counts.
     """
     resid_fdf_arr_mask = minor_loop_arrays.resid_fdf_arr_mask
     if resid_fdf_arr_mask.ndim != 2:
@@ -1150,7 +928,7 @@ def minor_loop_batch(
     }
     _check_per_spectrum(per_spectrum, n_spectra)
 
-    batch = _HogbomBatch(
+    batch = HogbomBatch(
         resid=resid_start.copy(),
         resid_start=resid_start,
         mask_original=np.ascontiguousarray(~np.ma.getmaskarray(resid_fdf_arr_mask)),
@@ -1165,7 +943,7 @@ def minor_loop_batch(
         noise=np.full(n_spectra, per_spectrum["noise"], dtype=np.float64),
         start_iter=np.full(n_spectra, per_spectrum["start_iter"], dtype=np.int64),
     )
-    settings = _HogbomSettings(
+    settings = HogbomSettings(
         # gain * peak in the residuals' own precision, as NumPy does it
         gain=resid_start.real.dtype.type(minor_loop_options.gain),
         update_mask=minor_loop_options.update_mask,
@@ -1177,7 +955,7 @@ def minor_loop_batch(
         max_iter=minor_loop_options.max_iter,
         divergence_fraction=CleanProgress.divergence_fraction,
     )
-    results = _HogbomBatchResults(
+    results = HogbomBatchResults(
         model=np.zeros_like(resid_start),
         mask=np.zeros((n_spectra, n_chan), dtype=bool),
         iter_count=np.zeros(n_spectra, dtype=np.int64),
@@ -1191,9 +969,9 @@ def minor_loop_batch(
         with numba.parallel_chunksize(1):
             _minor_loop_spectra_parallel(batch, settings, results)
     else:
-        _minor_loop_spectra(batch, settings, results, 0, n_spectra)
+        _minor_loop_spectra(batch, settings, results)
     _log_stops(results)
-    return MinorLoopBatchResults(
+    return MinorLoopResults(
         resid_fdf_arr=batch.resid,
         resid_fdf_arr_mask=np.ma.array(batch.resid, mask=~results.mask),
         model_fdf_arr=results.model,
@@ -1201,7 +979,7 @@ def minor_loop_batch(
     )
 
 
-def _log_stops(results: _HogbomBatchResults) -> None:
+def _log_stops(results: HogbomBatchResults) -> None:
     """Log why each minor loop stopped: in full for one spectrum, as a count of
     each reason for a stack."""
     if results.stop.size == 0:
@@ -1243,17 +1021,10 @@ def _log_stops(results: _HogbomBatchResults) -> None:
 
 def restore_model(
     model_fdf_spectrum: NDArray[np.complexfloating],
-    phi_arr_radm2: NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
     rmsf_fwhm: float,
 ) -> NDArray[np.complexfloating]:
-    """Restore a delta model with a unit-peak clean beam (one pass).
-
-    Sum of per-component Gaussians == the delta model convolved with the clean
-    beam; doing it once from the final model is identical to the old
-    per-iteration restore but avoids a full-array Gaussian every minor iteration.
-    Distinct component channels are bounded by the FDF length, so the outer sum
-    is at most len(phi)^2.
-    """
+    """Restore a delta model with a unit-peak clean beam, in one pass."""
     nonzero = np.nonzero(model_fdf_spectrum)[0]
     if nonzero.size == 0:
         return np.zeros_like(model_fdf_spectrum)
@@ -1272,21 +1043,21 @@ class RMSynthArrays(NamedTuple):
 
     dirty_fdf_arr: NDArray[np.complexfloating]
     """Dirty Faraday dispersion function array"""
-    phi_arr_radm2: NDArray[np.float64]
+    phi_arr_radm2: NDArray[np.floating]
     """Faraday depth array in rad/m^2"""
-    phi_double_arr_radm2: NDArray[np.float64]
+    phi_double_arr_radm2: NDArray[np.floating]
     """Double-length Faraday depth array in rad/m^2"""
     rmsf_arr: NDArray[np.complexfloating]
     """RMSF array"""
-    fwhm_rmsf_arr: NDArray[np.float64]
+    fwhm_rmsf_arr: NDArray[np.floating]
     """FWHM of the RMSF array"""
     fdf_mask_arr: NDArray[np.bool_] | None = None
-    """Mask of pixels to clean"""
+    """True where CLEAN may place components, shaped like the FDF"""
 
 
 def _fdf_peak_abs(
     dirty_fdf_arr_2d: NDArray[np.complexfloating],
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Per-pixel max |dirty FDF|; NaN for a fully blanked (all-NaN) pixel."""
     n_phi, n_pix = dirty_fdf_arr_2d.shape
     peak_abs_arr = np.empty(n_pix, dtype=np.float64)
@@ -1305,25 +1076,13 @@ def _fdf_peak_abs(
 
 def _null_clean_pixels(
     dirty_fdf_arr_2d: NDArray[np.complexfloating],
-    mask: float | NDArray[np.float64],
+    mask: float | NDArray[np.floating],
 ) -> NDArray[np.bool_]:
-    """Pixels whose dirty FDF peak cannot clear `mask`, so CLEAN is a no-op.
+    """Pixels whose dirty FDF peak cannot clear `mask`, so CLEAN would do nothing.
 
-    Such a pixel is not an approximation to skip, it is already solved. The
-    initial minor loop's mask is empty for it (the adaptive seed gate and the
-    fixed mask are both `|FDF| > mask`), so that loop breaks at iteration 0
-    with a zero model; the deep loop's mask (`|model| > 0`) is empty too; and
-    `restore_model` of a zero model is zero. `rmclean`'s pre-loop state --
-    zero clean, zero model, residual = dirty, zero iterations -- is exactly
-    that answer, and its post-loop `clean += resid` then gives `clean = dirty`.
-
-    Worth screening for because off-source pixels outnumber detections by
-    orders of magnitude in any real cube, and each one otherwise spends
-    ~200 us of masked-array construction and array copies to rediscover it.
-
-    A fully blanked (all-NaN) spectrum is included: `~(peak > mask)` is True
-    for NaN, and the skipped result (residual = NaN, zero model) is what the
-    loop produces for it as well.
+    Their answer is the starting state (zero model, residual = dirty), so they are
+    skipped. Off-source pixels far outnumber detections, so this saves most of a
+    cube's time. All-NaN pixels are included.
     """
     return ~(_fdf_peak_abs(dirty_fdf_arr_2d) > mask)
 
@@ -1331,61 +1090,68 @@ def _null_clean_pixels(
 def _blank_pixels(
     dirty_fdf_arr_2d: NDArray[np.complexfloating],
 ) -> NDArray[np.bool_]:
-    """Fully blanked (all-NaN) pixels, which no CLEAN mode can say anything about.
+    """All-NaN pixels, skipped by non-adaptive multiscale, whose kernels they would break."""
+    return cast("NDArray[np.bool_]", np.isnan(_fdf_peak_abs(dirty_fdf_arr_2d)))
 
-    Narrower than `_null_clean_pixels`, for non-adaptive multiscale where the
-    general no-op argument does not hold. A blank pixel is still hopeless there,
-    and worse than useless: its RMSF is all zeros, so `compute_scale_kernels`
-    normalises by zero and `fit_rmsf` raises `array must not contain infs or
-    NaNs`. Skipping leaves the NaN residual the pixel came in with.
+
+def map_pixel_options(
+    clean_options: RMCleanOptions,
+    func: Callable[[NDArray[np.floating]], NDArray[np.floating]],
+) -> RMCleanOptions:
+    """`clean_options` with `func` applied to each of `mask`, `threshold` and
+    `fdf_noise` given as a per-pixel map. Scalars are left as they are.
+
+    Args:
+        clean_options (RMCleanOptions): Options, with scalars or per-pixel maps.
+        func (Callable[[NDArray[np.floating]], NDArray[np.floating]]): Applied to
+            each map.
+
+    Returns:
+        RMCleanOptions: The options with each map replaced by `func` of it.
     """
-    return np.isnan(_fdf_peak_abs(dirty_fdf_arr_2d))
+
+    def apply(value: float | NDArray[np.floating]) -> float | NDArray[np.floating]:
+        return value if np.ndim(value) == 0 else func(np.asarray(value))
+
+    fdf_noise = clean_options.fdf_noise
+    return replace(
+        clean_options,
+        mask=apply(clean_options.mask),
+        threshold=apply(clean_options.threshold),
+        fdf_noise=None if fdf_noise is None else apply(fdf_noise),
+    )
 
 
-class PixelCleanOptions:
-    """Hands each pixel the CLEAN options that apply to it.
+def _flatten_pixel_map(
+    values: NDArray[np.floating], spatial_shape: tuple[int, ...]
+) -> NDArray[np.floating]:
+    """A per-pixel map as one value per pixel of the 2D FDF.
 
-    `mask`, `threshold` and `fdf_noise` are scalars, or per-pixel maps when the
-    noise varies across the image. Maps are flattened once, like the FDF, and
-    indexed as the pixel loop reaches them; all-scalar options pass straight
-    through and allocate nothing.
+    Raises:
+        ValueError: If the map has the wrong number of pixels.
     """
+    flat = nd_to_two_d(values).reshape(-1)
+    if flat.shape != spatial_shape:
+        msg = (
+            "A per-pixel CLEAN mask, threshold or fdf_noise must match the FDF's "
+            f"spatial shape {spatial_shape}, got {flat.shape}."
+        )
+        raise ValueError(msg)
+    return flat
 
-    def __init__(self, clean_options: RMCleanOptions, spatial_shape: tuple[int, ...]):
-        self._options = clean_options
-        self._per_pixel = {
-            field: nd_to_two_d(np.asarray(value)).reshape(-1)
-            for field in PER_PIXEL_CLEAN_FIELDS
-            if np.ndim(value := getattr(clean_options, field)) != 0
-        }
-        for field, values in self._per_pixel.items():
-            if values.shape != spatial_shape:
-                msg = (
-                    f"A per-pixel CLEAN {field} must match the FDF's spatial "
-                    f"shape {spatial_shape}, got {values.shape}."
-                )
-                raise ValueError(msg)
 
-    @property
-    def mask_1d(self) -> float | NDArray[np.float64]:
-        """The mask as the pixel loop sees it: a scalar, or one value per pixel."""
-        return self._per_pixel.get("mask", self._options.mask)
+def _options_at(
+    clean_options: RMCleanOptions, pix_idx: int | NDArray[np.intp]
+) -> RMCleanOptions:
+    """The options for one pixel, or an array of pixels, from flattened maps."""
+    return map_pixel_options(clean_options, lambda values: values[pix_idx])
 
-    def describe_mask(self) -> str:
-        mask = self.mask_1d
-        if np.ndim(mask) == 0:
-            return f"{float(mask):0.3g}"
-        return f"{np.min(mask):0.3g} to {np.max(mask):0.3g} per-pixel"
 
-    def at(self, pix_idx: int | NDArray[np.intp]) -> RMCleanOptions:
-        """The options for one pixel, or for an array of pixels, where each
-        per-pixel map becomes one value per pixel."""
-        if not self._per_pixel:
-            return self._options
-        per_pixel: dict[str, Any] = {
-            field: values[pix_idx] for field, values in self._per_pixel.items()
-        }
-        return replace(self._options, **per_pixel)
+def _describe_mask(mask: float | NDArray[np.floating]) -> str:
+    """The CLEAN mask for the log: its value, or its range over the pixels."""
+    if np.ndim(mask) == 0:
+        return f"{float(mask):0.3g}"
+    return f"{np.min(mask):0.3g} to {np.max(mask):0.3g} per-pixel"
 
 
 def rmclean(
@@ -1492,12 +1258,15 @@ def rmclean(
     # multiscale gets the narrower blank-pixel screen instead: there a
     # scale-convolved dirty FDF can clear `mask * peak_response` even when the
     # raw peak does not, so the general no-op argument does not hold.
-    pixel_options = PixelCleanOptions(clean_options, dirty_fdf_arr_2d.shape[1:])
+    spatial_shape = dirty_fdf_arr_2d.shape[1:]
+    flat_options = map_pixel_options(
+        clean_options, lambda values: _flatten_pixel_map(values, spatial_shape)
+    )
     if not multiscale or clean_options.fdf_noise is not None:
-        skip_arr = _null_clean_pixels(dirty_fdf_arr_2d, pixel_options.mask_1d)
+        skip_arr = _null_clean_pixels(dirty_fdf_arr_2d, flat_options.mask)
         logger.info(
             f"Skipping {int(skip_arr.sum())} of {skip_arr.size} pixels with no "
-            f"emission above the {pixel_options.describe_mask()} CLEAN mask."
+            f"emission above the {_describe_mask(flat_options.mask)} CLEAN mask."
         )
     else:
         skip_arr = _blank_pixels(dirty_fdf_arr_2d)
@@ -1535,7 +1304,7 @@ def rmclean(
     )
     for pix_idx in tqdm(
         pixel_groups,
-        file=TQDM_OUT,
+        file=TqdmToLogger(logger, level=logging.INFO),
         leave=False,
         # tqdm.auto uses the notebook widget in Jupyter, which ignores `file`
         # and so escapes quiet_logs; gate on the logger level to actually mute it.
@@ -1550,7 +1319,7 @@ def rmclean(
                     rmsf_spectrum=rmsf_arr_2d[:, pix_idx],
                     rmsf_fwhm=rmsf_fwhm,
                     scales=scales,
-                    clean_options=pixel_options.at(pix_idx),
+                    clean_options=_options_at(flat_options, pix_idx),
                     multiscale_options=ms_options,
                     kernels=ms_kernels,
                 )
@@ -1572,7 +1341,7 @@ def rmclean(
                 if fdf_mask_arr_2d is None
                 else fdf_mask_arr_2d[:, pix_idx],
             ),
-            pixel_options.at(pix_idx),
+            _options_at(flat_options, pix_idx),
         )
         clean_fdf_spectrum_2d[:, pix_idx] = results.clean_fdf_arr
         resid_fdf_arr_2d[:, pix_idx] = results.resid_fdf_arr
@@ -1707,13 +1476,13 @@ def minor_cycle_batch(
     if rm_synth_2d_arrays.fdf_mask_arr is not None:
         mask_arr &= rm_synth_2d_arrays.fdf_mask_arr.T.astype(bool)
 
-    minor_loop_arrays = MinorLoopBatchArrays(
+    minor_loop_arrays = MinorLoopArrays(
         resid_fdf_arr_mask=np.ma.array(dirty_fdf_arr, mask=~mask_arr),
         phi_arr_radm2=rm_synth_2d_arrays.phi_arr_radm2,
         phi_double_arr_radm2=rm_synth_2d_arrays.phi_double_arr_radm2,
         rmsf_arr=rm_synth_2d_arrays.rmsf_arr.T,
     )
-    minor_loop_options = MinorLoopBatchOptions(
+    minor_loop_options = MinorLoopOptions(
         max_iter=clean_options.max_iter,
         gain=clean_options.gain,
         mask_threshold=clean_options.mask,
@@ -1724,11 +1493,11 @@ def minor_cycle_batch(
         clark=clean_options.clark,
     )
     logger.info("Starting initial minor loop...")
-    initial = minor_loop_batch(minor_loop_arrays, minor_loop_options)
+    initial = minor_loop(minor_loop_arrays, minor_loop_options)
 
     # Deep clean, masked to where clean components have been added
     logger.info("Initial loop complete. Starting deep clean...")
-    deep = minor_loop_batch(
+    deep = minor_loop(
         minor_loop_arrays._replace(
             resid_fdf_arr_mask=np.ma.array(
                 initial.resid_fdf_arr, mask=initial.model_fdf_arr == 0
@@ -1763,7 +1532,7 @@ def minor_cycle_batch(
 class MultiscaleOptions:
     """Options for multiscale RM-CLEAN."""
 
-    scales: NDArray[np.float64] | None = None
+    scales: NDArray[np.floating] | None = None
     """Explicit scales (RMSF FWHM units); None auto-selects WSClean-style"""
     n_scales: int | None = None
     """Cap on the auto-selected scale count (ignored if `scales` given)"""
@@ -1774,13 +1543,9 @@ class MultiscaleOptions:
     sub_minor_fraction: float = 0.5
     """Re-select a scale once the activated scale's peak drops by this fraction"""
     selection: SelectionType = "hybrid"
-    """Scale selector. "snr": best matched-filter score, preferring smaller scales
-    within `selection_margin`. "hybrid": a wide scale only when the residual peak is
-    clearly wide (the `hybrid_*` fields), else as "snr"."""
+    """"snr" for the best matched-filter score; "hybrid" also tests peak width"""
     selection_margin: float = 0.08
-    """SNR selector (and the hybrid fallback): relative margin in [0, 1) favouring
-    smaller scales. Among scales within this fraction of the best score, the
-    smallest wins, which keeps points on the delta scale. 0 = raw argmax."""
+    """Smallest scale within this fraction of the best SNR score wins; 0 for argmax"""
     hybrid_width_factor: float = 1.2
     """Hybrid: min peak width, in measured dirty-beam widths"""
     hybrid_score_factor: float = 0.85
@@ -1831,7 +1596,7 @@ class MultiscaleOptions:
 def make_fine_scales(
     max_scale: float,
     n_scales: int | None = None,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Scale set: 0, 3, then geometric doubling from 6 to `max_scale`.
 
     The first anchor is 3, not 1.5: a point's matched-filter score at s=1.5 is only
@@ -1842,7 +1607,7 @@ def make_fine_scales(
         n_scales (int | None): Cap on the scale count; None keeps all.
 
     Returns:
-        NDArray[np.float64]: Scales in RMSF FWHM units, starting at 0.
+        NDArray[np.floating]: Scales in RMSF FWHM units, starting at 0.
     """
     scales = [0.0]
     if max_scale > 3.0:
@@ -1857,31 +1622,31 @@ def make_fine_scales(
     return scale_arr
 
 
-def hanning(x_arr: NDArray[np.float64], length: float) -> NDArray[np.float64]:
+def hanning(x_arr: NDArray[np.floating], length: float) -> NDArray[np.floating]:
     """Hanning window function."""
     han = (1 / length) * np.cos(np.pi * x_arr / length) ** 2
     return np.where(np.abs(x_arr) < length / 2, han, 0)
 
 
 def tapered_quad_kernel_function(
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_double_arr_radm2: NDArray[np.floating],
     scale: float,
     rmsf_fwhm: float,
     sum_normalised: bool = True,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Tapered quadratic scale kernel (Offringa & Smirnov 2017, eq. 2).
 
     Args:
-        phi_double_arr_radm2 (NDArray[np.float64]): Grid to sample the kernel on.
+        phi_double_arr_radm2 (NDArray[np.floating]): Grid to sample the kernel on.
         scale (float): Scale in RMSF FWHM units.
         rmsf_fwhm (float): RMSF FWHM in rad/m^2.
         sum_normalised (bool): Normalise to unit sum (else unit peak).
 
     Returns:
-        NDArray[np.float64]: The sampled kernel.
+        NDArray[np.floating]: The sampled kernel.
     """
     scale_radm2 = scale * rmsf_fwhm
-    kernel = hanning(phi_double_arr_radm2, scale_radm2) * (
+    kernel: NDArray[np.floating] = hanning(phi_double_arr_radm2, scale_radm2) * (
         1 - (np.abs(phi_double_arr_radm2) / scale_radm2) ** 2
     )
     if sum_normalised:
@@ -1892,24 +1657,24 @@ def tapered_quad_kernel_function(
 
 
 def gaussian_scale_kernel_function(
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_double_arr_radm2: NDArray[np.floating],
     scale: float,
     rmsf_fwhm: float,
     sum_normalised: bool = True,
-) -> NDArray[np.float64]:
+) -> NDArray[np.floating]:
     """Gaussian scale kernel; sigma = (3/16) * scale (Offringa & Smirnov 2017).
 
     O&S define sigma = (3/16) * alpha with alpha the scale in physical units; here
     that is `scale * rmsf_fwhm`, matching the tapered_quad width.
 
     Args:
-        phi_double_arr_radm2 (NDArray[np.float64]): Grid to sample the kernel on.
+        phi_double_arr_radm2 (NDArray[np.floating]): Grid to sample the kernel on.
         scale (float): Scale in RMSF FWHM units.
         rmsf_fwhm (float): RMSF FWHM in rad/m^2.
         sum_normalised (bool): Normalise to unit sum (else unit peak).
 
     Returns:
-        NDArray[np.float64]: The sampled kernel.
+        NDArray[np.floating]: The sampled kernel.
     """
     sigma = (3 / 16) * scale * rmsf_fwhm
     kernel = unit_centred_gaussian(x=phi_double_arr_radm2, stddev=sigma)
@@ -1920,30 +1685,14 @@ def gaussian_scale_kernel_function(
     return kernel
 
 
-KERNEL_FUNCS: dict[str, Callable[..., NDArray[np.float64]]] = {
-    "tapered_quad": tapered_quad_kernel_function,
-    "gaussian": gaussian_scale_kernel_function,
-}
-
-# Kernel half-width as a fraction of scale_radm2 (= scale * rmsf_fwhm), used to trim
-# the convolution kernel to its real support instead of sampling it across the whole
-# signal. tapered_quad is exactly zero beyond scale_radm2/2 (the Hanning gate), so
-# 0.5 loses nothing. gaussian has no hard cutoff; 6 sigma (sigma = (3/16)*scale_radm2)
-# leaves a truncation error of ~1e-8 relative, well below any numerical tolerance here.
-KERNEL_SUPPORT_FACTOR: dict[str, float] = {
-    "tapered_quad": 0.5,
-    "gaussian": 6 * 3 / 16,
-}
-
-
 def convolve_fdf_scale(
     scale: float,
     fwhm: float,
-    fdf_arr: NDArray[np.complexfloating] | NDArray[np.float64],
-    phi_double_arr_radm2: NDArray[np.float64],
+    fdf_arr: NDArray[np.complexfloating] | NDArray[np.floating],
+    phi_double_arr_radm2: NDArray[np.floating],
     kernel: KernelType = "gaussian",
     sum_normalised: bool = True,
-) -> NDArray[np.complexfloating] | NDArray[np.float64]:
+) -> NDArray[np.complexfloating] | NDArray[np.floating]:
     """Convolve an FDF (complex or real) with a real scale kernel.
 
     The real and imaginary parts are convolved separately, since
@@ -1953,7 +1702,7 @@ def convolve_fdf_scale(
         scale (float): Scale in RMSF FWHM units; 0 returns the input unchanged.
         fwhm (float): RMSF FWHM in rad/m^2.
         fdf_arr (NDArray): FDF (or RMSF) to convolve.
-        phi_double_arr_radm2 (NDArray[np.float64]): Sets the sample spacing d_phi.
+        phi_double_arr_radm2 (NDArray[np.floating]): Sets the sample spacing d_phi.
         kernel (KernelType): Scale-kernel shape.
         sum_normalised (bool): Normalise the kernel to unit sum (else unit peak).
 
@@ -1962,16 +1711,16 @@ def convolve_fdf_scale(
     """
     if scale == 0:
         return fdf_arr
-    kernel_func = KERNEL_FUNCS[kernel]
-    # Sample the kernel on a zero-centred grid trimmed to its real support (see
-    # KERNEL_SUPPORT_FACTOR), not the full signal length: scipy.ndimage.convolve is
-    # O(n * kernel_len), and the kernel is negligible (tapered_quad: exactly zero)
-    # beyond that support. Capped at n so a kernel wider than the signal (large
-    # scale, narrow phi window) still can't exceed it and produce boundary garbage
-    # under scipy's reflect mode.
+    # Half-width of the kernel's support in units of scale * fwhm. tapered_quad
+    # is zero beyond half; a gaussian (sigma = 3/16) is cut at 6 sigma.
+    kernel_func, support_factor = {
+        "tapered_quad": (tapered_quad_kernel_function, 0.5),
+        "gaussian": (gaussian_scale_kernel_function, 6 * 3 / 16),
+    }[kernel]
+    # Sampled only over that support, since convolve is O(n * kernel_len), and
+    # never wider than the signal, where reflect mode would give boundary garbage.
     d_phi = float(phi_double_arr_radm2[1] - phi_double_arr_radm2[0])
     n = len(fdf_arr)
-    support_factor = KERNEL_SUPPORT_FACTOR[kernel]
     half_width = min(int(np.ceil(support_factor * scale * fwhm / d_phi)), (n - 1) // 2)
     kernel_grid = np.arange(-half_width, half_width + 1) * d_phi
     kernel_arr = kernel_func(kernel_grid, scale, fwhm, sum_normalised=sum_normalised)
@@ -1989,7 +1738,7 @@ def convolve_fdf_scale(
 
 def _restore_multiscale(
     model_fdf_spectrum: NDArray[np.complexfloating],
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_double_arr_radm2: NDArray[np.floating],
     rmsf_fwhm: float,
 ) -> NDArray[np.complexfloating]:
     """Convolve the model with a unit-peak clean beam.
@@ -2008,8 +1757,8 @@ def _restore_multiscale(
 def _reconvolve_model(
     model_fdf_spectrum: NDArray[np.complexfloating],
     rmsf_spectrum: NDArray[np.complexfloating],
-    phi_arr_radm2: NDArray[np.float64],
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
+    phi_double_arr_radm2: NDArray[np.floating],
 ) -> NDArray[np.complexfloating]:
     """Footprint of a sparse delta model in the dirty FDF: sum_i m_i * RMSF@i.
 
@@ -2028,45 +1777,31 @@ def _reconvolve_model(
 class ScaleKernels(NamedTuple):
     """Per-scale RMSF responses for one spectrum (Offringa & Smirnov 2017).
 
-    The scale kernel `K_s` (eq. 2) is the extended shape a scale-s component is
-    built from. A scale-s structure appears in the residual as `RMSF conv K_s`,
-    and in the scale-convolved residual (which the sub-minor loop works in) as
-    `RMSF conv K_s conv K_s`: the RMSF picks up the scale twice, once from the
-    structure and once from convolving the residual (Section 2.2).
+    A scale-s structure appears in the residual as `RMSF conv K_s`, and in the
+    scale-convolved residual as `RMSF conv K_s conv K_s` (sec. 2.2).
     """
 
-    scales: NDArray[np.float64]
+    scales: NDArray[np.floating]
     """Scales (RMSF FWHM units)"""
     rmsf_conv_scale: list[NDArray[np.complexfloating]]
-    """`RMSF conv K_s` per scale: the scale-s response in the full-res residual,
-    used for the residual subtraction. On the double phi axis."""
+    """`RMSF conv K_s` per scale, subtracted from the residual"""
     rmsf_conv_scale_twice: list[NDArray[np.complexfloating]]
-    """`RMSF conv K_s conv K_s` per scale: the scale-s response in the
-    scale-convolved residual, i.e. the effective RMSF the sub-minor loop cleans
-    against (Section 2.2)."""
-    peak_response: NDArray[np.float64]
-    """`max|RMSF conv K_s conv K_s|` per scale: peak of the scale-convolved
-    response, dividing it out recovers the true scale-s amplitude (cf. the
-    per-scale gain, eq. 4)."""
-    fwhm_conv_scale_twice: NDArray[np.float64]
-    """Fitted FWHM of `|RMSF conv K_s conv K_s|` per scale (sub-minor restore
-    width)."""
-    sigma_s: NDArray[np.float64]
-    """Per-scale FDF noise std relative to scale 0 under correlated FDF noise,
-    for the matched-filter (snr) score inside hybrid selection:
-    sqrt((K_s conv K_s conv RMSF)(0) / RMSF(0)). sigma_s[0] == 1."""
+    """`RMSF conv K_s conv K_s` per scale, the RMSF the sub-minor loop cleans with"""
+    peak_response: NDArray[np.floating]
+    """`max|RMSF conv K_s conv K_s|` per scale, divided out to get the amplitude"""
+    fwhm_conv_scale_twice: NDArray[np.floating]
+    """Fitted FWHM of `|RMSF conv K_s conv K_s|` per scale, the restoring width"""
+    sigma_s: NDArray[np.floating]
+    """FDF noise per scale relative to scale 0, for the SNR score"""
     point_width: float
-    """Measured half-max width of |RMSF| in rad/m^2: the dirty-beam width a
-    delta presents in the dirty |FDF|, near-in sidelobe shoulders included.
-    Wider than the theoretical fwhm under non-uniform lambda^2 sampling; the
-    hybrid selector's width test calibrates against this, never the fwhm."""
+    """Measured half-max width of |RMSF| in rad/m^2, the width a point source has"""
 
 
 def compute_scale_kernels(
-    scales: NDArray[np.float64],
+    scales: NDArray[np.floating],
     rmsf_spectrum: NDArray[np.complexfloating],
     rmsf_fwhm: float,
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_double_arr_radm2: NDArray[np.floating],
     kernel: KernelType,
 ) -> ScaleKernels:
     """Precompute the per-scale RMSF responses for one spectrum.
@@ -2074,10 +1809,10 @@ def compute_scale_kernels(
     Follows Offringa & Smirnov (2017), Section 2.2; see `ScaleKernels`.
 
     Args:
-        scales (NDArray[np.float64]): Scales in RMSF FWHM units.
+        scales (NDArray[np.floating]): Scales in RMSF FWHM units.
         rmsf_spectrum (NDArray[np.complexfloating]): RMSF on the double-phi axis.
         rmsf_fwhm (float): RMSF FWHM in rad/m^2.
-        phi_double_arr_radm2 (NDArray[np.float64]): Double-phi axis.
+        phi_double_arr_radm2 (NDArray[np.floating]): Double-phi axis.
         kernel (KernelType): Scale-kernel shape.
 
     Returns:
@@ -2124,7 +1859,7 @@ def compute_scale_kernels(
     )
 
 
-def _halfmax_width_radm2(profile: NDArray[np.float64], d_phi: float) -> float:
+def _halfmax_width_radm2(profile: NDArray[np.floating], d_phi: float) -> float:
     """Half-max width of a peaked profile; on |RMSF| this is the measured
     dirty-beam width (>> theoretical fwhm under non-uniform lambda^2 sampling)."""
     peak_index = int(np.argmax(profile))
@@ -2142,32 +1877,29 @@ def find_significant_scale(
     resid_fdf_spectrum: NDArray[np.complexfloating],
     scale_kernels: ScaleKernels,
     rmsf_fwhm: float,
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_double_arr_radm2: NDArray[np.floating],
     multiscale_options: MultiscaleOptions,
     active: NDArray[np.bool_] | None = None,
     engage_floor: float = 0.0,
 ) -> int:
-    """Index of the most-significant scale (Offringa & Smirnov 2017).
+    """Index of the most significant scale (Offringa & Smirnov 2017).
 
-    "snr" scores the matched filter `max|resid conv K_s| / sigma_s`, with
-    `selection_margin` preferring the smallest scale within that margin of the best.
-    "hybrid" is width-gated snr: engage an extended scale only when the residual
-    peak fits wider than the measured dirty beam AND its score competes with
-    scale 0, else fall back to "snr" (see `_hybrid_scale_selection`).
+    "snr" takes the best `max|resid conv K_s| / sigma_s`, preferring the smallest
+    scale within `selection_margin`. "hybrid" takes a wide scale only when the
+    peak is wider than the dirty beam and scores well against scale 0.
 
     Args:
         resid_fdf_spectrum (NDArray[np.complexfloating]): Current residual FDF.
-        scale_kernels (ScaleKernels): Precomputed per-scale responses.
+        scale_kernels (ScaleKernels): Per-scale responses.
         rmsf_fwhm (float): RMSF FWHM in rad/m^2.
-        phi_double_arr_radm2 (NDArray[np.float64]): Double-phi axis.
-        multiscale_options (MultiscaleOptions): Kernel, selector, margin and
-            hybrid gates.
-        active (NDArray[np.bool_] | None): Scales still allowed to be selected.
-        engage_floor (float): Hybrid only: below this residual peak (absolute FDF
-            units) always fall back to snr. 0 disables the gate.
+        phi_double_arr_radm2 (NDArray[np.floating]): Double-length Faraday depths.
+        multiscale_options (MultiscaleOptions): Kernel, selector and margins.
+        active (NDArray[np.bool_] | None): Scales still allowed.
+        engage_floor (float): For "hybrid", always use "snr" below this residual
+            peak. 0 turns it off.
 
     Returns:
-        int: Index into `scale_kernels.scales` of the selected scale.
+        int: Index into `scale_kernels.scales`.
     """
     if multiscale_options.selection == "hybrid":
         return _hybrid_scale_selection(
@@ -2193,7 +1925,7 @@ def _snr_scale_selection(
     resid_fdf_spectrum: NDArray[np.complexfloating],
     scale_kernels: ScaleKernels,
     rmsf_fwhm: float,
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_double_arr_radm2: NDArray[np.floating],
     multiscale_options: MultiscaleOptions,
     active: NDArray[np.bool_] | None,
 ) -> int:
@@ -2226,23 +1958,16 @@ def _hybrid_scale_selection(
     resid_fdf_spectrum: NDArray[np.complexfloating],
     scale_kernels: ScaleKernels,
     rmsf_fwhm: float,
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_double_arr_radm2: NDArray[np.floating],
     multiscale_options: MultiscaleOptions,
     active: NDArray[np.bool_] | None,
     engage_floor: float,
 ) -> int:
-    """Width-gated snr selection.
+    """ "hybrid" selection: a wide scale only when the width and score tests agree.
 
-    Engage an extended scale only when two independent tests agree, else fall
-    back to plain snr selection with `selection_margin`:
-    1. Width: bounded half-max fit of the residual peak wider than
-       `hybrid_width_factor` x the measured dirty-beam width (a delta fits 1.0x,
-       the narrowest genuinely extended source ~2x).
-    2. Score: best active extended matched-filter score at least
-       `hybrid_score_factor` x the scale-0 score (kills residual junk that fits
-       wide but scores poorly at wide scales).
-    Engagement takes the argmax score among active extended scales. Below
-    `engage_floor` (endgame) always falls back.
+    The residual peak must fit wider than `hybrid_width_factor` dirty beams, and
+    the best wide scale must score at least `hybrid_score_factor` of scale 0.
+    Otherwise, and always below `engage_floor`, this is "snr" selection.
     """
 
     def snr_fallback() -> int:
@@ -2312,21 +2037,18 @@ def adaptive_scale_supports(
     dirty_fdf_spectrum: NDArray[np.complexfloating],
     source_region: NDArray[np.bool_],
     kernels: ScaleKernels,
-    scales: NDArray[np.float64],
-    phi_double_arr_radm2: NDArray[np.float64],
+    scales: NDArray[np.floating],
+    phi_double_arr_radm2: NDArray[np.floating],
     kernel: KernelType,
     rmsf_fwhm: float,
     mask: float,
 ) -> list[NDArray[np.bool_]]:
-    """Opening-filter scale supports (eye-patch flint-crew, 1D RM analogue).
+    """Where each scale may clean, from a morphological opening of the dirty FDF.
 
-    Per scale: scale-convolve the dirty FDF, morphologically OPEN it (min then max
-    filter of the scale width) to isolate structure at least that wide, gate at the
-    flux-correct amplitude `mask * peak_response`, and confine to `source_region`
-    dilated by the scale width. `source_region` is the tight adaptive mask from the
-    single-scale off-source pre-pass; dilating per scale is the eye-patch
-    beam-shape-erosion analogue and keeps extended scales from spreading onto the
-    RMSF sidelobe islands (the pond). A scale with an empty support is inactive.
+    Each scale-convolved FDF is opened at the scale width, cut at
+    `mask * peak_response`, and kept within `source_region` dilated by the scale
+    width, which keeps wide scales off the RMSF sidelobes. A scale with nowhere to
+    clean is inactive.
     """
     d_phi = float(phi_double_arr_radm2[1] - phi_double_arr_radm2[0])
     supports: list[NDArray[np.bool_]] = []
@@ -2358,22 +2080,20 @@ def _multiscale_minor_cycles(
     model_fdf_spectrum: NDArray[np.complexfloating],
     *,
     kernels: ScaleKernels,
-    scales: NDArray[np.float64],
+    scales: NDArray[np.floating],
     allowed_supports: list[NDArray[np.bool_]],
-    phi_arr_radm2: NDArray[np.float64],
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
+    phi_double_arr_radm2: NDArray[np.floating],
     rmsf_fwhm: float,
     clean_options: RMCleanOptions,
     multiscale_options: MultiscaleOptions,
     stop_threshold: float,
     record: list[list[int]] | None,
 ) -> tuple[NDArray[np.complexfloating], NDArray[np.complexfloating], int, int]:
-    """One phase of multiscale minor cycles, restricted to `allowed_supports`.
+    """Multiscale minor cycles down to `stop_threshold`, within `allowed_supports`.
 
-    Cleans down to `stop_threshold` with the O&S divergence and stall guards. A
-    scale that exhausts its allowed region is retired (not reselected). If
-    `record` is given, appends the cleaned channel indices per scale, to build
-    the phase-2 auto-mask. Returns (resid, model, n_iter, sub_minor_total).
+    A scale that runs out of region is retired. With `record`, appends the
+    channels each scale cleaned. Returns (resid, model, n_iter, sub_minor_total).
     """
     kernel = multiscale_options.kernel
     gain = clean_options.gain
@@ -2476,12 +2196,10 @@ def _multiscale_minor_cycles(
 
         sub_minor = minor_loop(
             MinorLoopArrays(
-                resid_fdf_spectrum_mask=resid_conv_masked,
+                resid_fdf_arr_mask=resid_conv_masked[np.newaxis],
                 phi_arr_radm2=phi_arr_radm2,
                 phi_double_arr_radm2=phi_double_arr_radm2,
-                rmsf_spectrum=kernels.rmsf_conv_scale_twice[scale_index]
-                / peak_response,
-                rmsf_fwhm=float(kernels.fwhm_conv_scale_twice[scale_index]),
+                rmsf_arr=kernels.rmsf_conv_scale_twice[scale_index] / peak_response,
             ),
             MinorLoopOptions(
                 max_iter=max_iter_sub_minor,
@@ -2492,10 +2210,10 @@ def _multiscale_minor_cycles(
             ),
         )
 
-        sub_minor_total += int(sub_minor.iter_count)
+        sub_minor_total += int(sub_minor.iter_count_arr[0])
 
         # Undo the peak-response normalisation to recover true k_s amplitudes.
-        true_deltas = sub_minor.model_fdf_spectrum / peak_response
+        true_deltas = sub_minor.model_fdf_arr[0] / peak_response
         if not np.any(true_deltas):
             # Sub-minor placed nothing for this scale; retire it (as the empty-mask
             # branch above) so a single stuck scale does not kill the whole phase.
@@ -2530,19 +2248,15 @@ def _multiscale_minor_cycles(
 
 def _build_scale_masks(
     record: list[list[int]],
-    scales: NDArray[np.float64],
+    scales: NDArray[np.floating],
     phi_len: int,
     rmsf_fwhm: float,
     d_phi: float,
 ) -> list[NDArray[np.bool_]]:
-    """Phase-2 per-scale masks: each scale's phase-1 centres dilated by
-    `scale*fwhm/2` each side (WSClean 2.2.3 scale-dependent masking); empty for a
-    scale that cleaned nothing.
+    """Phase 2 masks: each scale's phase 1 components dilated by `scale * fwhm / 2`.
 
-    The dilation is the scale's own extent only, with no added RMSF core: the core
-    over-dilated the delta scale into the RMSF sidelobes on wide-RMSF narrowband
-    cells. At scale 0 this confines phase 2 to the exact phase-1 footprint, like
-    single-scale's frozen deep clean.
+    As WSClean's scale-dependent masking. Empty for a scale that cleaned nothing,
+    and at scale 0 exactly the phase 1 footprint.
     """
     masks: list[NDArray[np.bool_]] = []
     for scale, rec in zip(scales, record, strict=True):
@@ -2557,16 +2271,14 @@ def _build_scale_masks(
 
 def _classify_hybrid_source(
     dirty_fdf_spectrum: NDArray[np.complexfloating],
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_double_arr_radm2: NDArray[np.floating],
     kernels: ScaleKernels,
     multiscale_options: MultiscaleOptions,
 ) -> MultiscaleOptions:
-    """Classify the source once on the DIRTY spectrum for "hybrid" selection.
+    """For "hybrid", decide once from the dirty FDF whether the source is extended.
 
-    A peak that fits at beam width is a point source: lock the whole clean to
-    "snr" so mid-clean sidelobe pedestals (which can fit wide while the peak is
-    still above the engage floor) never re-open extended selection. A wide fit
-    keeps "hybrid" with its per-cycle gates. No-op for other selectors.
+    A peak at beam width locks the clean to "snr", so sidelobes that fit wide
+    mid-clean cannot turn wide scales back on. Other selectors are left alone.
     """
     if multiscale_options.selection != "hybrid":
         return multiscale_options
@@ -2579,11 +2291,11 @@ def _classify_hybrid_source(
 
 def multiscale_clean_spectrum(
     dirty_fdf_spectrum: NDArray[np.complexfloating],
-    phi_arr_radm2: NDArray[np.float64],
-    phi_double_arr_radm2: NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
+    phi_double_arr_radm2: NDArray[np.floating],
     rmsf_spectrum: NDArray[np.complexfloating],
     rmsf_fwhm: float,
-    scales: NDArray[np.float64],
+    scales: NDArray[np.floating],
     clean_options: RMCleanOptions,
     multiscale_options: MultiscaleOptions,
     kernels: ScaleKernels | None = None,
@@ -2594,34 +2306,31 @@ def multiscale_clean_spectrum(
     int,
     int,
 ]:
-    """Multiscale CLEAN one FDF spectrum (Offringa & Smirnov 2017).
+    """Multiscale CLEAN of one FDF (Offringa & Smirnov 2017).
 
-    Two-phase auto-mask (Section 2.2.3): phase 1 cleans to `mask` and records where
-    each scale places flux; phase 2 deep-cleans to `threshold`, restricting each
-    scale to its dilated phase-1 footprint (stops a scale smearing flux across the
-    window). Give a generous phi window, as scale kernels wider than it pick up
-    reflect-mode boundary artefacts.
+    Two phases (sec. 2.2.3): clean to `mask` recording where each scale puts
+    flux, then clean to `threshold` with each scale held to its dilated phase 1
+    footprint. Kernels wider than the Faraday depth range pick up edge artefacts,
+    so give it room.
 
     Args:
-        dirty_fdf_spectrum (NDArray[np.complexfloating]): Dirty FDF on the phi axis.
-        phi_arr_radm2 (NDArray[np.float64]): Faraday depth axis in rad/m^2.
-        phi_double_arr_radm2 (NDArray[np.float64]): Double-phi axis (RMSF length).
-        rmsf_spectrum (NDArray[np.complexfloating]): RMSF on the double-phi axis.
+        dirty_fdf_spectrum (NDArray[np.complexfloating]): Dirty FDF.
+        phi_arr_radm2 (NDArray[np.floating]): Faraday depths in rad/m^2.
+        phi_double_arr_radm2 (NDArray[np.floating]): Faraday depths of the RMSF.
+        rmsf_spectrum (NDArray[np.complexfloating]): RMSF.
         rmsf_fwhm (float): RMSF FWHM in rad/m^2.
-        scales (NDArray[np.float64]): Scales in RMSF FWHM units.
+        scales (NDArray[np.floating]): Scales in RMSF FWHM.
         clean_options (RMCleanOptions): Mask, threshold, gain, max_iter.
         multiscale_options (MultiscaleOptions): Kernel, selector, sub-minor settings.
-        kernels (ScaleKernels | None): `compute_scale_kernels` of this RMSF,
-            FWHM, phi axis, scales and kernel shape, to share between spectra;
-            computed here if None.
+        kernels (ScaleKernels | None): `compute_scale_kernels` for these inputs,
+            to share between spectra; computed here if None.
 
     Raises:
         ValueError: If `kernels` were computed for other scales.
 
     Returns:
         (clean, resid, model, minor_iters, sub_minor_iters): minor_iters counts
-        minor cycles (scale re-selections); sub_minor_iters the per-scale Hogbom
-        steps (comparable to single-scale's iteration count).
+        minor cycles, sub_minor_iters the components, comparable to single-scale.
     """
     # A delta-only grid IS single-scale (narrow bands degenerate here): delegate so
     # the result is bit-identical to single-scale CLEAN, not just numerically close.
@@ -2772,26 +2481,25 @@ def multiscale_clean_spectrum(
 
 
 def default_scales(
-    phi_arr_radm2: NDArray[np.float64],
+    phi_arr_radm2: NDArray[np.floating],
     rmsf_fwhm: float,
     multiscale_options: MultiscaleOptions,
     phi_max_scale_radm2: float | None = None,
-) -> NDArray[np.float64]:
-    """Scales (RMSF FWHM units): explicit if given, else WSClean-style auto.
+) -> NDArray[np.floating]:
+    """Scales in RMSF FWHM: as given, or WSClean-style up to the largest recoverable.
 
-    The auto max scale is `phi_max_scale_radm2` (pi / lambda_sq_min) when given,
-    capped at the FDF phi window: a kernel wider than the window is meaningless (its
-    response flattens, its normalisation blows up). Uses the `make_fine_scales` grid.
+    The largest is `phi_max_scale_radm2` when given, capped at the Faraday depth
+    range, on the `make_fine_scales` grid.
 
     Args:
-        phi_arr_radm2 (NDArray[np.float64]): Faraday depth axis (sets the window cap).
+        phi_arr_radm2 (NDArray[np.floating]): Faraday depths, which cap the scale.
         rmsf_fwhm (float): RMSF FWHM in rad/m^2.
         multiscale_options (MultiscaleOptions): Selector, explicit scales, count cap.
         phi_max_scale_radm2 (float | None): Largest recoverable scale; None uses
-            the window.
+            the Faraday depth range.
 
     Returns:
-        NDArray[np.float64]: Scales in RMSF FWHM units.
+        NDArray[np.floating]: Scales in RMSF FWHM.
     """
     if multiscale_options.scales is not None:
         return multiscale_options.scales

@@ -1,4 +1,4 @@
-"""Logging module for arrakis"""
+"""Logging for rm-lite"""
 
 from __future__ import annotations
 
@@ -51,14 +51,14 @@ class CustomFormatter(logging.Formatter):
 
 
 def get_logger(name: str = "rm-lite", attach_handler: bool = True) -> logging.Logger:
-    """Will construct a logger object.
+    """A logger at INFO, with rm-lite's formatter attached.
 
     Args:
-        name (str, optional): Name of the logger to attempt to use. This is ignored if in a prefect flowrun. Defaults to 'arrakis'.
-        attach_handler (bool, optional): Attacjes a custom StreamHandler. Defaults to True.
+        name (str, optional): Logger name. Defaults to "rm-lite".
+        attach_handler (bool, optional): Attach a stream handler. Defaults to True.
 
     Returns:
-        logging.Logger: The appropriate logger
+        logging.Logger: The logger.
     """
     logging.captureWarnings(True)
     logger = logging.getLogger(name)
@@ -93,17 +93,11 @@ _quiet_state = _QuietState()
 
 @contextmanager
 def quiet_logs(level: int = logging.WARNING) -> Iterator[None]:
-    """Temporarily raise the rm-lite logger's level to at least `level`.
+    """Raise the rm-lite logger to at least `level` while inside.
 
-    Reentrant and thread-safe: concurrent callers (e.g. dask workers running
-    one call per chunk, possibly requesting different levels, e.g. `rmsynth_3d`
-    defaults to WARNING and `run_rmclean` to ERROR) share a multiset of active
-    requested levels. The logger's level is always the max (most restrictive)
-    of whatever's currently active, recomputed on every entry/exit, and only
-    restored to its original value once every caller has exited. Tracking a
-    plain reentrant depth counter instead of the actual requested levels would
-    let a concurrent, less-restrictive request silently under-suppress a
-    stricter one running at the same time.
+    Safe across threads, such as dask workers asking for different levels: the
+    logger sits at the strictest level any caller has asked for, and is restored
+    once every caller has left.
     """
     with _quiet_state.lock:
         if not _quiet_state.active_levels:

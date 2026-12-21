@@ -62,11 +62,11 @@ CLEAN_THRESHOLD = 0.03
 
 
 class SyntheticCube(NamedTuple):
-    freq_arr_hz: NDArray[np.float64]
-    stokes_q: NDArray[np.float64]
-    stokes_u: NDArray[np.float64]
-    rm_map: NDArray[np.float64]
-    pa_map: NDArray[np.float64]
+    freq_arr_hz: NDArray[np.floating]
+    stokes_q: NDArray[np.floating]
+    stokes_u: NDArray[np.floating]
+    rm_map: NDArray[np.floating]
+    pa_map: NDArray[np.floating]
 
 
 @pytest.fixture
@@ -1122,7 +1122,7 @@ def test_rmsynth_3d_output_chunks_meet_the_target_chunk_size(
 def test_rmsynth_3d_follows_the_input_precision(
     in_dtype, out_dtype, chunked: Callable[..., da.Array]
 ):
-    """Single-precision cubes give a single-precision FDF, RMSF and CLEAN."""
+    """Single-precision cubes give a single-precision FDF, RMSF, CLEAN and maps."""
     rng = np.random.default_rng(2025)
     n_freq, ny, nx = 64, 8, 8
     freq_arr_hz = np.linspace(8.0e8, 1.0e9, n_freq)
@@ -1145,6 +1145,9 @@ def test_rmsynth_3d_follows_the_input_precision(
         assert cube.dtype == out_dtype
         assert cube.compute().dtype == out_dtype
     assert synth.rmsf_arr.dtype == out_dtype
+    for peak_map in (clean.mom0_map, clean.peak_rm_map, clean.peak_pa0_error_map):
+        assert peak_map.dtype == in_dtype
+        assert peak_map.compute().dtype == in_dtype
 
 
 def test_rmclean_3d_builds_the_rmsf_in_its_own_task(
@@ -1391,14 +1394,14 @@ def test_noise_map_follows_each_pixels_channel_coverage(
 
     `rmsynth_nufft` normalises each pixel by the sum of its own unblanked
     channels' weights, so summing over every channel instead understates the
-    noise by sqrt(n_channels / n_kept) -- enough to turn an SNR-scaled CLEAN
+    noise by sqrt(n_channels / n_kept), enough to turn an SNR-scaled CLEAN
     mask into a few sigma at a mosaic's edge.
     """
     coverage = (1.0, 0.5, 0.1)
     freq_arr_hz, stokes_q, stokes_u, sigma = partly_covered_cube(coverage)
     # Both of the ways a caller supplies noise: one spectrum for the cube, or a
     # noise cube per pixel. The blanking is what matters, so both must track it.
-    weight_arr: da.Array | NDArray[np.float64] = (
+    weight_arr: da.Array | NDArray[np.floating] = (
         chunked(np.full(stokes_q.shape, 1.0 / sigma**2), 3, 2)
         if per_pixel_weights
         else np.full(stokes_q.shape[0], 1.0 / sigma**2)
@@ -1459,17 +1462,17 @@ def test_run_rmclean_passes_the_loop_options_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """cycle_factor, noise_samples and clark reach the minor loop of every block"""
-    seen: list[clean_mod.MinorLoopBatchOptions] = []
-    real = clean_mod.minor_loop_batch
+    seen: list[clean_mod.MinorLoopOptions] = []
+    real = clean_mod.minor_loop
 
     def spy(
-        arrays: clean_mod.MinorLoopBatchArrays, options: clean_mod.MinorLoopBatchOptions
-    ) -> clean_mod.MinorLoopBatchResults:
+        arrays: clean_mod.MinorLoopArrays, options: clean_mod.MinorLoopOptions
+    ) -> clean_mod.MinorLoopResults:
         seen.append(options)
-        result: clean_mod.MinorLoopBatchResults = real(arrays, options)
+        result: clean_mod.MinorLoopResults = real(arrays, options)
         return result
 
-    monkeypatch.setattr(clean_mod, "minor_loop_batch", spy)
+    monkeypatch.setattr(clean_mod, "minor_loop", spy)
     synth = rmsynth_3d(
         chunked(synthetic_cube.stokes_q, 3, 4),
         chunked(synthetic_cube.stokes_u, 3, 4),
@@ -1516,7 +1519,7 @@ def test_freq_arr_hz_reads_the_spectral_wcs():
     np.testing.assert_allclose(freq_arr_hz, [1.000e9, 1.001e9, 1.002e9, 1.003e9])
 
 
-def write_cube(path, data: NDArray[np.float64]) -> None:
+def write_cube(path, data: NDArray[np.floating]) -> None:
     """Write a cube to FITS in FITS-native big-endian float32."""
     fits.PrimaryHDU(data.astype(">f4")).writeto(path, overwrite=True)
 

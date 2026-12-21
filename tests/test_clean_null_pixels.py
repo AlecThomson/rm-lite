@@ -47,8 +47,8 @@ class Cube(NamedTuple):
 
     dirty: NDArray[np.complex128]
     rmsf: NDArray[np.complex128]
-    phi: NDArray[np.float64]
-    phi2: NDArray[np.float64]
+    phi: NDArray[np.floating]
+    phi2: NDArray[np.floating]
     fwhm: float
 
 
@@ -317,13 +317,12 @@ def test_divergence_guard_never_fires_on_a_converging_clean(caplog) -> None:
             for update_mask in (False, True):
                 minor_loop(
                     MinorLoopArrays(
-                        resid_fdf_spectrum_mask=np.ma.array(
-                            spectrum.copy(), mask=np.zeros(n_phi, bool)
+                        resid_fdf_arr_mask=np.ma.array(
+                            spectrum[np.newaxis].copy(), mask=np.zeros((1, n_phi), bool)
                         ),
                         phi_arr_radm2=phi_arr_radm2,
                         phi_double_arr_radm2=phi_double_arr_radm2,
-                        rmsf_spectrum=rmsf_spectrum,
-                        rmsf_fwhm=fwhm,
+                        rmsf_arr=rmsf_spectrum,
                     ),
                     MinorLoopOptions(
                         max_iter=2000,
@@ -374,13 +373,12 @@ def test_divergence_guard_stops_and_keeps_the_best_state(caplog) -> None:
     with caplog.at_level(logging.WARNING, logger="rm-lite"):
         results = minor_loop(
             MinorLoopArrays(
-                resid_fdf_spectrum_mask=np.ma.array(
-                    spectrum, mask=np.zeros(n_phi, bool)
+                resid_fdf_arr_mask=np.ma.array(
+                    spectrum[np.newaxis], mask=np.zeros((1, n_phi), bool)
                 ),
                 phi_arr_radm2=phi_arr_radm2,
                 phi_double_arr_radm2=phi_double_arr_radm2,
-                rmsf_spectrum=rmsf_spectrum,
-                rmsf_fwhm=fwhm,
+                rmsf_arr=rmsf_spectrum,
             ),
             MinorLoopOptions(
                 max_iter=200,
@@ -392,10 +390,10 @@ def test_divergence_guard_stops_and_keeps_the_best_state(caplog) -> None:
         )
 
     assert "diverging" in caplog.text
-    assert results.iter_count < 200
+    assert (results.iter_count_arr < 200).all()
     # Reverted to the best state, not left at the runaway one.
     assert np.isclose(
-        float(np.nanmax(np.abs(results.resid_fdf_spectrum))),
+        float(np.nanmax(np.abs(results.resid_fdf_arr))),
         float(np.nanmax(np.abs(spectrum))),
     )
 
@@ -426,3 +424,24 @@ def test_adaptive_mask_reaches_a_second_source_behind_a_null() -> None:
     assert int(results.clean_iter_arr.squeeze()) < max_iter
     assert np.abs(results.resid_fdf_arr).max() < 10 * noise
     assert abs(np.abs(results.model_fdf_arr[second].sum()) - 0.6) < 0.03
+
+
+def test_rmclean_rejects_a_misshapen_per_pixel_map() -> None:
+    """A per-pixel threshold with the wrong number of pixels is refused."""
+    sim = simulate_fdf(
+        FDFSpec((Component("delta", 0.0, 0.0, 1.0),)),
+        np.linspace(800e6, 1088e6, 288),
+        rng=np.random.default_rng(0),
+        sigma=0.003,
+    )
+    dirty = np.repeat(sim.dirty_fdf[:, np.newaxis], 4, axis=1)
+    arrays = RMSynthArrays(
+        dirty_fdf_arr=dirty,
+        phi_arr_radm2=sim.phi_arr_radm2,
+        phi_double_arr_radm2=sim.phi_double_arr_radm2,
+        rmsf_arr=np.repeat(sim.rmsf_arr[:, np.newaxis], 4, axis=1),
+        fwhm_rmsf_arr=np.full(4, sim.fwhm),
+    )
+    options = RMCleanOptions(mask=0.01, threshold=np.full(3, 0.003))
+    with pytest.raises(ValueError, match="spatial shape"):
+        rmclean(arrays, options)

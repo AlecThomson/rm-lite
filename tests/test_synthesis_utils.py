@@ -537,7 +537,7 @@ def test_debias_fdf_recovers_signal():
 
 def gradient_rm_cube(
     rng: Generator,
-) -> tuple[NDArray[np.complex128], NDArray[np.float64], float, NDArray[np.float64]]:
+) -> tuple[NDArray[np.complex128], NDArray[np.floating], float, NDArray[np.floating]]:
     """Thin-source FDF cube with a steep RM gradient across the map."""
     lam_sq_0_m2 = 0.1
     fwhm = 60.0
@@ -733,9 +733,9 @@ def test_moments_min_weight_fraction_signed():
 
 
 def stokes_data(
-    stokes_i: NDArray[np.float64],
-    stokes_i_error: NDArray[np.float64],
-    freq_arr_hz: NDArray[np.float64],
+    stokes_i: NDArray[np.floating],
+    stokes_i_error: NDArray[np.floating],
+    freq_arr_hz: NDArray[np.floating],
 ) -> StokesData:
     """A StokesData with flat, noiseless Q/U, so only the Stokes I fit matters."""
     pol = np.full(freq_arr_hz.size, 0.1 + 0.0j, dtype=np.complex128)
@@ -921,7 +921,7 @@ def test_moments_errors_need_fdf_error():
 
 def clean_fdf_realisation(
     rng: Generator, amplitude: float, rm_radm2: float = 40.0
-) -> tuple[NDArray[np.complex128], NDArray[np.float64], float, float]:
+) -> tuple[NDArray[np.complex128], NDArray[np.floating], float, float]:
     """Restored component plus RM-synthesis residual noise."""
     freq_arr_hz = np.linspace(0.8e9, 1.1e9, 288)
     n_chan = freq_arr_hz.size
@@ -953,7 +953,7 @@ def clean_fdf_realisation(
 def test_moments_errors_track_monte_carlo_scatter():
     # With a threshold the errors track the realised scatter to ~25%. Near the limit,
     # which samples clear the cut dominates, which propagation cannot see: mom1 ~1.5x.
-    def ratios(amplitude: float) -> NDArray[np.float64]:
+    def ratios(amplitude: float) -> NDArray[np.floating]:
         rng = np.random.default_rng(4)
         realised = []
         reported = []
@@ -1106,11 +1106,11 @@ def test_moments_reject_unknown_units():
 
 
 def _abs_rmsf(
-    lambda_sq_arr_m2: NDArray[np.float64],
-    weight_arr: NDArray[np.float64],
+    lambda_sq_arr_m2: NDArray[np.floating],
+    weight_arr: NDArray[np.floating],
     fwhm_radm2: float,
     n_samples: float,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
     """|RMSF| on a double phi grid, summed directly."""
     weight_arr = weight_arr / weight_arr.sum()
     lam_sq_0_m2 = np.sum(weight_arr * lambda_sq_arr_m2)
@@ -1157,7 +1157,7 @@ def test_rmsf_fitting_size_must_be_positive():
 
 
 def rm_tools_sigma_add(
-    norm_resid: NDArray[np.float64], n_samples: int = 1000
+    norm_resid: NDArray[np.floating], n_samples: int = 1000
 ) -> tuple[float, float, float]:
     """RM-Tools' `RMutils/util_RM.py::calc_sigma_add` at unit noise and zero
     mean, loop and all: median, 15.72nd and 84.27th percentiles."""
@@ -1216,7 +1216,7 @@ def test_cdf_percentile_matches_interp() -> None:
 
 def thin_spectra(
     excess: float, n_spec: int = 8, seed: int = 14
-) -> tuple[NDArray[np.float64], NDArray[np.complex128], NDArray[np.complex128]]:
+) -> tuple[NDArray[np.floating], NDArray[np.complex128], NDArray[np.complex128]]:
     """Faraday-thin spectra at unit Q/U error, plus `excess` sigma of extra scatter."""
     rng = np.random.default_rng(seed)
     freq_arr_hz = np.linspace(800e6, 1088e6, 288)
