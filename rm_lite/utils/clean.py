@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum, StrEnum
 from typing import Any, Literal, NamedTuple, TypeAlias, TypeVar, cast, get_args
@@ -114,10 +114,6 @@ class CleanLoopResults(NamedTuple):
     """The clean components cube"""
     iter_count: int
     """The number of iterations"""
-
-
-PER_PIXEL_CLEAN_FIELDS = ("mask", "threshold", "fdf_noise")
-"""`RMCleanOptions` fields that take a per-pixel map as well as a scalar."""
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -1098,44 +1094,64 @@ def _blank_pixels(
     return cast("NDArray[np.bool_]", np.isnan(_fdf_peak_abs(dirty_fdf_arr_2d)))
 
 
-class PixelCleanOptions:
-    """The CLEAN options for each pixel, from scalars or per-pixel maps."""
+def map_pixel_options(
+    clean_options: RMCleanOptions,
+    func: Callable[[NDArray[np.floating]], NDArray[np.floating]],
+) -> RMCleanOptions:
+    """`clean_options` with `func` applied to each of `mask`, `threshold` and
+    `fdf_noise` given as a per-pixel map. Scalars are left as they are.
 
-    def __init__(self, clean_options: RMCleanOptions, spatial_shape: tuple[int, ...]):
-        self._options = clean_options
-        self._per_pixel = {
-            field: nd_to_two_d(np.asarray(value)).reshape(-1)
-            for field in PER_PIXEL_CLEAN_FIELDS
-            if np.ndim(value := getattr(clean_options, field)) != 0
-        }
-        for field, values in self._per_pixel.items():
-            if values.shape != spatial_shape:
-                msg = (
-                    f"A per-pixel CLEAN {field} must match the FDF's spatial "
-                    f"shape {spatial_shape}, got {values.shape}."
-                )
-                raise ValueError(msg)
+    Args:
+        clean_options (RMCleanOptions): Options, with scalars or per-pixel maps.
+        func (Callable[[NDArray[np.floating]], NDArray[np.floating]]): Applied to
+            each map.
 
-    @property
-    def mask_1d(self) -> float | NDArray[np.floating]:
-        """The mask as the pixel loop sees it: a scalar, or one value per pixel."""
-        return self._per_pixel.get("mask", self._options.mask)
+    Returns:
+        RMCleanOptions: The options with each map replaced by `func` of it.
+    """
 
-    def describe_mask(self) -> str:
-        mask = self.mask_1d
-        if np.ndim(mask) == 0:
-            return f"{float(mask):0.3g}"
-        return f"{np.min(mask):0.3g} to {np.max(mask):0.3g} per-pixel"
+    def apply(value: float | NDArray[np.floating]) -> float | NDArray[np.floating]:
+        return value if np.ndim(value) == 0 else func(np.asarray(value))
 
-    def at(self, pix_idx: int | NDArray[np.intp]) -> RMCleanOptions:
-        """The options for one pixel, or for an array of pixels, where each
-        per-pixel map becomes one value per pixel."""
-        if not self._per_pixel:
-            return self._options
-        per_pixel: dict[str, Any] = {
-            field: values[pix_idx] for field, values in self._per_pixel.items()
-        }
-        return replace(self._options, **per_pixel)
+    fdf_noise = clean_options.fdf_noise
+    return replace(
+        clean_options,
+        mask=apply(clean_options.mask),
+        threshold=apply(clean_options.threshold),
+        fdf_noise=None if fdf_noise is None else apply(fdf_noise),
+    )
+
+
+def _flatten_pixel_map(
+    values: NDArray[np.floating], spatial_shape: tuple[int, ...]
+) -> NDArray[np.floating]:
+    """A per-pixel map as one value per pixel of the 2D FDF.
+
+    Raises:
+        ValueError: If the map has the wrong number of pixels.
+    """
+    flat = nd_to_two_d(values).reshape(-1)
+    if flat.shape != spatial_shape:
+        msg = (
+            "A per-pixel CLEAN mask, threshold or fdf_noise must match the FDF's "
+            f"spatial shape {spatial_shape}, got {flat.shape}."
+        )
+        raise ValueError(msg)
+    return flat
+
+
+def _options_at(
+    clean_options: RMCleanOptions, pix_idx: int | NDArray[np.intp]
+) -> RMCleanOptions:
+    """The options for one pixel, or an array of pixels, from flattened maps."""
+    return map_pixel_options(clean_options, lambda values: values[pix_idx])
+
+
+def _describe_mask(mask: float | NDArray[np.floating]) -> str:
+    """The CLEAN mask for the log: its value, or its range over the pixels."""
+    if np.ndim(mask) == 0:
+        return f"{float(mask):0.3g}"
+    return f"{np.min(mask):0.3g} to {np.max(mask):0.3g} per-pixel"
 
 
 def rmclean(
@@ -1242,12 +1258,15 @@ def rmclean(
     # multiscale gets the narrower blank-pixel screen instead: there a
     # scale-convolved dirty FDF can clear `mask * peak_response` even when the
     # raw peak does not, so the general no-op argument does not hold.
-    pixel_options = PixelCleanOptions(clean_options, dirty_fdf_arr_2d.shape[1:])
+    spatial_shape = dirty_fdf_arr_2d.shape[1:]
+    flat_options = map_pixel_options(
+        clean_options, lambda values: _flatten_pixel_map(values, spatial_shape)
+    )
     if not multiscale or clean_options.fdf_noise is not None:
-        skip_arr = _null_clean_pixels(dirty_fdf_arr_2d, pixel_options.mask_1d)
+        skip_arr = _null_clean_pixels(dirty_fdf_arr_2d, flat_options.mask)
         logger.info(
             f"Skipping {int(skip_arr.sum())} of {skip_arr.size} pixels with no "
-            f"emission above the {pixel_options.describe_mask()} CLEAN mask."
+            f"emission above the {_describe_mask(flat_options.mask)} CLEAN mask."
         )
     else:
         skip_arr = _blank_pixels(dirty_fdf_arr_2d)
@@ -1300,7 +1319,7 @@ def rmclean(
                     rmsf_spectrum=rmsf_arr_2d[:, pix_idx],
                     rmsf_fwhm=rmsf_fwhm,
                     scales=scales,
-                    clean_options=pixel_options.at(pix_idx),
+                    clean_options=_options_at(flat_options, pix_idx),
                     multiscale_options=ms_options,
                     kernels=ms_kernels,
                 )
@@ -1322,7 +1341,7 @@ def rmclean(
                 if fdf_mask_arr_2d is None
                 else fdf_mask_arr_2d[:, pix_idx],
             ),
-            pixel_options.at(pix_idx),
+            _options_at(flat_options, pix_idx),
         )
         clean_fdf_spectrum_2d[:, pix_idx] = results.clean_fdf_arr
         resid_fdf_arr_2d[:, pix_idx] = results.resid_fdf_arr

@@ -20,7 +20,6 @@ from rm_lite.tools_3d.rmsynth import (
 )
 from rm_lite.utils.arrays import format_scalar_or_map, real_dtype
 from rm_lite.utils.clean import (
-    PER_PIXEL_CLEAN_FIELDS,
     MultiscaleOptions,
     RMCleanOptions,
     RMSynthArrays,
@@ -219,21 +218,26 @@ def _rmclean_on_block(
     clean_options: RMCleanOptions,
     log_level: int,
     multiscale_options: MultiscaleOptions | None = None,
-    *option_blocks: NDArray[np.floating] | None,
+    mask_block: NDArray[np.floating] | None = None,
+    threshold_block: NDArray[np.floating] | None = None,
+    fdf_noise_block: NDArray[np.floating] | None = None,
 ) -> _RMCleanBlockResult:
     """CLEAN one spatial chunk.
 
-    `rmsf_block` is the block's RMSF cube or the shared 1D RMSF. `option_blocks`
-    holds this block of each per-pixel option, in `PER_PIXEL_CLEAN_FIELDS` order,
-    None for a scalar.
+    `rmsf_block` is the block's RMSF cube or the shared 1D RMSF. The `*_block`
+    arguments are this block of each option given as a per-pixel map, None
+    where `clean_options` holds a scalar.
     """
-    per_pixel: dict[str, Any] = {
-        field: block
-        for field, block in zip(PER_PIXEL_CLEAN_FIELDS, option_blocks, strict=False)
-        if block is not None
-    }
-    if per_pixel:
-        clean_options = replace(clean_options, **per_pixel)
+    clean_options = replace(
+        clean_options,
+        mask=clean_options.mask if mask_block is None else mask_block,
+        threshold=clean_options.threshold
+        if threshold_block is None
+        else threshold_block,
+        fdf_noise=clean_options.fdf_noise
+        if fdf_noise_block is None
+        else fdf_noise_block,
+    )
     if rmsf_block.ndim == 1:
         rmsf_block = np.broadcast_to(
             rmsf_block[:, np.newaxis, np.newaxis],
@@ -323,11 +327,17 @@ def _build_clean_output_arrays(
     # A per-pixel mask/threshold/noise is a map over the whole image, so each
     # block reads its own slice of it, by key like the FDF and RMSF do. Scalars
     # stay on `clean_options` and are shared by every block.
-    option_arrays = {
-        field: _align_option_map_to_fdf(value, fdf_dirty_cube, field)
-        for field in PER_PIXEL_CLEAN_FIELDS
-        if (value := getattr(clean_options, field)) is not None and np.ndim(value) != 0
-    }
+    # In the order `_rmclean_on_block` takes them
+    option_maps = tuple(
+        None
+        if value is None or np.ndim(value) == 0
+        else _align_option_map_to_fdf(value, fdf_dirty_cube, field)
+        for field, value in (
+            ("mask", clean_options.mask),
+            ("threshold", clean_options.threshold),
+            ("fdf_noise", clean_options.fdf_noise),
+        )
+    )
 
     for idx in np.ndindex(numblocks):
         clean_args = (
@@ -338,10 +348,8 @@ def _build_clean_output_arrays(
             log_level,
             multiscale_options,
             *(
-                None
-                if (array := option_arrays.get(field)) is None
-                else (array.name, *idx[1:])
-                for field in PER_PIXEL_CLEAN_FIELDS
+                None if array is None else (array.name, *idx[1:])
+                for array in option_maps
             ),
         )
         if rmsf_recipe is not None:
@@ -376,7 +384,7 @@ def _build_clean_output_arrays(
         )
     elif rmsf_cube is not None:
         dependencies.append(rmsf_cube)
-    dependencies.extend(option_arrays.values())
+    dependencies.extend(array for array in option_maps if array is not None)
     graph = HighLevelGraph.from_collections(
         block_name, layer, dependencies=dependencies
     )

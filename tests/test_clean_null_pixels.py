@@ -424,3 +424,24 @@ def test_adaptive_mask_reaches_a_second_source_behind_a_null() -> None:
     assert int(results.clean_iter_arr.squeeze()) < max_iter
     assert np.abs(results.resid_fdf_arr).max() < 10 * noise
     assert abs(np.abs(results.model_fdf_arr[second].sum()) - 0.6) < 0.03
+
+
+def test_rmclean_rejects_a_misshapen_per_pixel_map() -> None:
+    """A per-pixel threshold with the wrong number of pixels is refused."""
+    sim = simulate_fdf(
+        FDFSpec((Component("delta", 0.0, 0.0, 1.0),)),
+        np.linspace(800e6, 1088e6, 288),
+        rng=np.random.default_rng(0),
+        sigma=0.003,
+    )
+    dirty = np.repeat(sim.dirty_fdf[:, np.newaxis], 4, axis=1)
+    arrays = RMSynthArrays(
+        dirty_fdf_arr=dirty,
+        phi_arr_radm2=sim.phi_arr_radm2,
+        phi_double_arr_radm2=sim.phi_double_arr_radm2,
+        rmsf_arr=np.repeat(sim.rmsf_arr[:, np.newaxis], 4, axis=1),
+        fwhm_rmsf_arr=np.full(4, sim.fwhm),
+    )
+    options = RMCleanOptions(mask=0.01, threshold=np.full(3, 0.003))
+    with pytest.raises(ValueError, match="spatial shape"):
+        rmclean(arrays, options)
