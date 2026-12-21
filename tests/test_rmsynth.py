@@ -1050,3 +1050,60 @@ def test_rmsynth_batch_rows_are_the_1d_results_with_the_noise_options(
             atol=1e-12,
             err_msg=name,
         )
+
+
+@pytest.mark.parametrize("gap_in_axis", [True, False])
+@pytest.mark.parametrize("supplied_model", [True, False])
+def test_reference_flux_is_exact_in_a_band_gap(
+    supplied_model: bool, gap_in_axis: bool
+) -> None:
+    """With the reference in a gap in the band, whether its channels are absent or
+    blank, PI is the source's at that frequency, in 1D, a batch and their cleans."""
+    freq_arr_hz = np.linspace(800e6, 1800e6, 288)
+    in_gap = (freq_arr_hz > 1000e6) & (freq_arr_hz < 1290e6)
+    if gap_in_axis:
+        freq_arr_hz = freq_arr_hz[~in_gap]
+        in_gap = np.zeros(freq_arr_hz.size, dtype=bool)
+    lam_sq_0_m2 = float(freq_to_lambda2(1100e6))
+
+    def stokes_i_at(freq_hz: Any) -> Any:
+        return (freq_hz / 1.2e9) ** -1.1
+
+    stokes_i = stokes_i_at(freq_arr_hz)
+    angle = 40 * (freq_to_lambda2(freq_arr_hz) - lam_sq_0_m2)
+    complex_pol = 0.1 * stokes_i * np.exp(2j * angle)
+    complex_pol[in_gap] = np.nan
+    error = np.full(freq_arr_hz.size, 1e-3)
+    kwargs: dict[str, Any] = {
+        "lam_sq_0_m2": lam_sq_0_m2,
+        "phi_max_radm2": 300.0,
+        "d_phi_radm2": 2.0,
+    }
+    if supplied_model:
+        kwargs |= {"stokes_i_model_arr": stokes_i, "stokes_i_model_error": 0 * error}
+    else:
+        kwargs |= {"stokes_i_arr": stokes_i, "stokes_i_error_arr": error}
+
+    synth = run_rmsynth(freq_arr_hz, complex_pol, error * (1 + 1j), **kwargs)
+    clean = run_rmclean_from_synth(synth)
+    for name in ("stokes_i_arr", "stokes_i_model_arr"):
+        if name in kwargs:
+            kwargs[name] = kwargs[name][np.newaxis]
+    batch = run_rmsynth_batch(
+        freq_arr_hz, complex_pol[np.newaxis], error * (1 + 1j), **kwargs
+    )
+    batch_clean = run_rmclean_from_synth_batch(batch)
+
+    ref_flux = stokes_i_at(1100e6)
+    for result in (synth, batch):
+        assert result.stokes_i_arrs.stokes_i_ref_flux == pytest.approx(
+            ref_flux, rel=1e-6
+        )
+        assert result.fdf_parameters["peak_pi_fit"].item() == pytest.approx(
+            0.1 * ref_flux, rel=1e-3
+        )
+    for cleaned in (clean, batch_clean):
+        row = cleaned.fdf_parameters.row(0, named=True)
+        assert row["peak_pi_fit_debias"] / row["frac_pol"] == pytest.approx(
+            ref_flux, rel=1e-6
+        )
