@@ -24,7 +24,7 @@ from rm_lite.utils.fitting import (
     fit_stokes_i_spectra,
     static_fit,
 )
-from rm_lite.utils.lmfit_numba import ModelSettings, lm_fit
+from rm_lite.utils.lmfit_numba import ModelSettings, _robust_cost, lm_fit
 from scipy import stats
 
 pytestmark = [
@@ -73,6 +73,29 @@ def assert_within_sigma(
     )
 
 
+def fit_cost(
+    freq_arr_hz: np.ndarray,
+    ref_freq_hz: float,
+    stokes_i_arr: np.ndarray,
+    error_arr: np.ndarray,
+    fit_function: Literal["log", "linear"],
+    robust_loss: Literal["cauchy", "linear"],
+) -> Callable[[ArrayLike], float]:
+    """The cost `static_fit` minimises, as a function of the parameters"""
+    weights = fitting._fit_weights(
+        error_arr, fitting._model_settings(fit_function, robust_loss, 3.0)
+    )
+    settings, sigma = weights.settings, weights.sigma
+    x_arr = freq_arr_hz / ref_freq_hz
+    basis = np.log10(x_arr) if fit_function == "log" else x_arr
+
+    def cost(popt: ArrayLike) -> float:
+        params = np.asarray(popt, dtype=np.float64)
+        return float(_robust_cost(params, basis, stokes_i_arr, sigma, settings).cost)
+
+    return cost
+
+
 @pytest.mark.parametrize("fit_function", ["log", "linear"])
 @pytest.mark.parametrize("robust_loss", ["cauchy", "linear"])
 def test_compiled_fit_matches_scipy(
@@ -82,7 +105,8 @@ def test_compiled_fit_matches_scipy(
     scipy_fits_only: MonkeyPatcher,
 ) -> None:
     """Same optimum and errors as curve_fit, to well within each parameter's
-    uncertainty (or scipy's own fit, where the compiled one leaves it)."""
+    uncertainty (or scipy's own fit, where the compiled one leaves it). Where
+    they part, scipy stopped short: the compiled fit has the lower cost."""
     rng = np.random.default_rng([ord(c) for c in fit_function + robust_loss])
     for spec in range(100):
         freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr = random_spectrum(rng)
@@ -95,7 +119,6 @@ def test_compiled_fit_matches_scipy(
             scipy_fits_only(patch)
             reference = static_fit(*args, order, fit_function, robust_loss)
         msg = f"spectrum {spec}"
-        assert_within_sigma(compiled.popt, reference.popt, reference.pcov, msg)
         np.testing.assert_allclose(
             np.sqrt(np.diag(compiled.pcov)),
             np.sqrt(np.diag(reference.pcov)),
@@ -103,7 +126,13 @@ def test_compiled_fit_matches_scipy(
             atol=1e-300,
             err_msg=msg,
         )
-        assert compiled.aic == pytest.approx(reference.aic, abs=1e-3), msg
+        cost = fit_cost(*args, fit_function, robust_loss)
+        if cost(compiled.popt) > cost(reference.popt):
+            assert_within_sigma(compiled.popt, reference.popt, reference.pcov, msg)
+            assert compiled.aic == pytest.approx(reference.aic, abs=1e-3), msg
+        else:
+            # Well inside the 2 that tells orders apart
+            assert compiled.aic == pytest.approx(reference.aic, abs=0.1), msg
 
 
 def test_compiled_polynomial_fit_is_the_least_squares_solution() -> None:
@@ -155,6 +184,31 @@ def test_compiled_fit_handles_the_default_fit() -> None:
             ModelSettings(log_model=True, f_scale=3.0),
         )[2]
     assert n_compiled >= 0.98 * n_spectra
+
+
+@pytest.mark.parametrize("fit_function", ["log", "linear"])
+def test_compiled_fit_keeps_a_flat_model(
+    fit_function: Literal["log", "linear"],
+) -> None:
+    """A flat model of a steep spectrum misses most channels by more than
+    `f_scale`, yet the compiled fit keeps it rather than leaving it to scipy"""
+    rng = np.random.default_rng(17)
+    freq_arr_hz = np.geomspace(150e6, 1760e6, 3597)
+    for _ in range(20):
+        error_arr = np.full(freq_arr_hz.size, 1e-4)
+        stokes_i_arr = 10 ** rng.uniform(-3, -1.5) * (freq_arr_hz / 1e9) ** rng.normal(
+            -0.7, 0.3
+        ) + rng.normal(0, 1e-4, freq_arr_hz.size)
+        x_arr = freq_arr_hz / np.median(freq_arr_hz)
+        fit = lm_fit(
+            x_arr,
+            stokes_i_arr,
+            error_arr,
+            np.array([max(stokes_i_arr.mean(), 0.0)]),
+            ModelSettings(log_model=fit_function == "log", f_scale=3.0),
+        )
+        assert fit.converged
+        assert np.isfinite(fit.pcov).all()
 
 
 def test_dynamic_fit_picks_the_same_order(
