@@ -113,3 +113,28 @@ jobs:
         uses: codecov/test-results-action@v1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+
+  numba-floor:
+    # The lock holds the newest numba, so only this job sees whether the
+    # compiled code builds with the oldest one pyproject.toml allows
+    name: Check the oldest numba allowed
+    runs-on: ubuntu-latest
+    needs: [prek]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install the oldest numba allowed
+        run: |
+          floor=$(grep -oP '"numba>=\K[0-9.]+' pyproject.toml)
+          test -n "$floor"
+          uv sync --extra dev
+          uv pip install "numba==$floor"
+
+      - name: Test package
+        run: uv run --no-sync pytest -ra
