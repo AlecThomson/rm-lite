@@ -13,6 +13,7 @@ from scipy import interpolate
 
 from rm_lite.utils.fitting import (
     FitResult,
+    ModelErrorType,
     RobustLoss,
     StokesIFitOptions,
     coefficient_errors,
@@ -166,6 +167,9 @@ def run_rmsynth(
     stokes_i_weight_alpha: float | Literal["auto"] = "auto",
     ignore_stokes_i: bool = False,
     moment_threshold_snr: float = 5.0,
+    model_error: ModelErrorType | None = None,
+    n_error_samples: int = 1000,
+    compute_sigma_add: bool = True,
 ) -> RMSynth1DResults:
     """Run RM-synthesis on 1D data
 
@@ -210,6 +214,15 @@ def run_rmsynth(
             power law. "auto" fits this spectrum, so pin it to give a catalogue
             of spectra one RMSF. Defaults to "auto".
         moment_threshold_snr (float, optional): SNR cut (times the theoretical FDF noise) applied to FDF amplitudes before computing the Faraday moments. Defaults to 5.0.
+        model_error ("monte_carlo" | "linear" | None, optional): Propagate the
+            Stokes I fit covariance to a per-channel model error, added to the
+            fractional Q/U errors. "monte_carlo" draws `n_error_samples` parameter
+            sets, "linear" uses the model's Jacobian. None leaves the Q/U errors
+            as the data errors and the model error NaN. Defaults to None.
+        n_error_samples (int, optional): Draws for `model_error="monte_carlo"`.
+            Defaults to 1000.
+        compute_sigma_add (bool, optional): Measure the excess Q/U scatter
+            (`sigma_add`). False leaves the sigma_add columns NaN. Defaults to True.
 
     Returns:
         RMSynth1DResults:
@@ -251,6 +264,8 @@ def run_rmsynth(
         snr_cut=None,
         robust_loss=stokes_i_robust_loss,
         f_scale=stokes_i_f_scale,
+        model_error=model_error,
+        n_error_samples=n_error_samples,
     )
 
     if (
@@ -267,6 +282,7 @@ def run_rmsynth(
         fit_options=fit_options,
         ignore_stokes_i=ignore_stokes_i,
         moment_threshold_snr=moment_threshold_snr,
+        compute_sigma_add=compute_sigma_add,
     )
 
 
@@ -276,6 +292,7 @@ def _run_rmsynth(
     fit_options: StokesIFitOptions,
     ignore_stokes_i: bool = False,
     moment_threshold_snr: float = 5.0,
+    compute_sigma_add: bool = True,
 ) -> RMSynth1DResults:
     """Run RM-synthesis on 1D data with packed data
 
@@ -285,6 +302,7 @@ def _run_rmsynth(
         fit_options (StokesIFitOptions): Stokes I model fitting options
         ignore_stokes_i (bool, optional): Skip the fractional-polarisation step. Defaults to False.
         moment_threshold_snr (float, optional): SNR cut for the Faraday moments. Defaults to 5.0.
+        compute_sigma_add (bool, optional): Measure sigma_add, else NaN. Defaults to True.
 
     Returns:
         RMSynth1DResults:
@@ -429,24 +447,25 @@ def _run_rmsynth(
     # so it is the model sigma_add measures excess scatter against. Raw, not
     # debiased: the fit to these data, not an estimate of the true amplitude.
     # The peak is rescaled to flux above, so undo that to match the Q/U units.
-    pol_scale = 1.0 if ignore_stokes_i else stokes_i_reference_flux
-    sigma_add = measure_qu_complexity(
-        freq_arr_hz=stokes_data.freq_arr_hz,
-        complex_pol_arr=stokes_data.complex_pol_arr,
-        complex_pol_error=stokes_data.complex_pol_error,
-        frac_pol=float(fdf_parameters["peak_pi_fit"][0]) / pol_scale,
-        psi0_deg=float(fdf_parameters["peak_pa0_fit_deg"][0]),
-        rm_radm2=float(fdf_parameters["peak_rm_fit"][0]),
-    ).sigma_add_p
+    sigma_add_columns = dict.fromkeys(sigma_add_schema.names(), np.nan)
+    if compute_sigma_add:
+        pol_scale = 1.0 if ignore_stokes_i else stokes_i_reference_flux
+        sigma_add = measure_qu_complexity(
+            freq_arr_hz=stokes_data.freq_arr_hz,
+            complex_pol_arr=stokes_data.complex_pol_arr,
+            complex_pol_error=stokes_data.complex_pol_error,
+            frac_pol=float(fdf_parameters["peak_pi_fit"][0]) / pol_scale,
+            psi0_deg=float(fdf_parameters["peak_pa0_fit_deg"][0]),
+            rm_radm2=float(fdf_parameters["peak_rm_fit"][0]),
+        ).sigma_add_p
+        sigma_add_columns = {
+            "sigma_add": sigma_add.sigma_add,
+            "sigma_add_minus": sigma_add.sigma_add_minus,
+            "sigma_add_plus": sigma_add.sigma_add_plus,
+        }
     fdf_parameters = fdf_parameters.hstack(
         frame_with_schema(
-            sigma_add_schema,
-            stokes_data.complex_pol_arr.dtype,
-            {
-                "sigma_add": sigma_add.sigma_add,
-                "sigma_add_minus": sigma_add.sigma_add_minus,
-                "sigma_add_plus": sigma_add.sigma_add_plus,
-            },
+            sigma_add_schema, stokes_data.complex_pol_arr.dtype, sigma_add_columns
         )
     )
     rmsyth_arrs = frame_with_schema(

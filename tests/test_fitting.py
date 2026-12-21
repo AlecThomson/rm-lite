@@ -422,3 +422,74 @@ def test_unscoreable_orders_fall_back_to_the_fewest_parameters() -> None:
     assert fitting.aic_lsq(2.5, 3, 4) == np.inf
     aics = np.full(3, np.inf)
     assert fitting._best_aic_index(aics, np.array([3, 1, 2])) == 1
+
+
+@pytest.mark.parametrize("fit_function", ["log", "linear"])
+def test_model_jacobian_matches_finite_differences(
+    fit_function: Literal["log", "linear"],
+) -> None:
+    """The analytic Jacobian is the model's derivative in each parameter"""
+    rng = np.random.default_rng(3)
+    freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr = random_spectrum(rng)
+    fit = static_fit(freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr, 2, fit_function)
+    x_arr = freq_arr_hz / ref_freq_hz
+    popt = np.asarray(fit.popt, dtype=np.float64)
+    jacobian = fitting.model_jacobian(popt, x_arr, fit_function == "log")
+
+    step = 1e-5 * np.maximum(np.abs(popt), 1e-3)
+    for k in range(popt.size):
+        shift = np.zeros_like(popt)
+        shift[k] = step[k]
+        numeric = (
+            fit.stokes_i_model_func(x_arr, *(popt + shift))
+            - fit.stokes_i_model_func(x_arr, *(popt - shift))
+        ) / (2 * step[k])
+        # atol for round-off where a column crosses zero
+        np.testing.assert_allclose(
+            jacobian[:, k], numeric, rtol=1e-5, atol=1e-6 * np.abs(numeric).max()
+        )
+
+
+@pytest.mark.parametrize("fit_function", ["log", "linear"])
+def test_linear_alpha_error_matches_finite_differences(
+    fit_function: Literal["log", "linear"],
+) -> None:
+    """The linear alpha error is sqrt(g C g^T) with g the numerical gradient of
+    the spectral index in the parameters"""
+    rng = np.random.default_rng(5)
+    freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr = random_spectrum(rng)
+    fit = static_fit(freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr, 2, fit_function)
+    x_arr = freq_arr_hz / ref_freq_hz
+    popt = np.asarray(fit.popt, dtype=np.float64)
+
+    def alpha(params: np.ndarray) -> float:
+        model = fit.stokes_i_model_func(x_arr, *params)
+        return float(fitting._alpha_at_ref(model, freq_arr_hz, ref_freq_hz))
+
+    step = 1e-6 * np.maximum(np.abs(popt), 1e-3)
+    gradient = np.empty_like(popt)
+    for k in range(popt.size):
+        shift = np.zeros_like(popt)
+        shift[k] = step[k]
+        gradient[k] = (alpha(popt + shift) - alpha(popt - shift)) / (2 * step[k])
+    expected = np.sqrt(gradient @ np.asarray(fit.pcov) @ gradient)
+
+    assert np.isclose(
+        fitting.linear_alpha_error(
+            fit, freq_arr_hz, ref_freq_hz, fit_function == "log"
+        ),
+        expected,
+        rtol=1e-4,
+    )
+
+
+def test_half_spread_is_one_sigma() -> None:
+    """Half the 16th to 84th percentile range of Gaussian samples is sigma"""
+    samples = np.random.default_rng(0).normal(0.0, 2.0, (200_000, 3))
+    np.testing.assert_allclose(fitting._half_spread(samples), 2.0, rtol=0.02)
+
+
+def test_model_error_option_is_checked() -> None:
+    """An unknown model_error is refused"""
+    with pytest.raises(ValueError, match="model_error"):
+        StokesIFitOptions(model_error="bootstrap")  # type: ignore[arg-type]

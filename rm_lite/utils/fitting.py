@@ -22,6 +22,10 @@ GAUSSIAN_SIGMA_TO_FWHM = float(2.0 * np.sqrt(2.0 * np.log(2.0)))
 RobustLoss: TypeAlias = Literal["cauchy", "linear"]
 """Stokes I fit loss, passed to `scipy.optimize.least_squares`"""
 
+ModelErrorType: TypeAlias = Literal["monte_carlo", "linear"]
+"""How the Stokes I model error is propagated from the fit covariance:
+"monte_carlo" draws parameter sets, "linear" uses the model's Jacobian"""
+
 
 class StokesIModel(Protocol):
     def __call__(
@@ -52,10 +56,10 @@ class StokesIFitOptions:
     """"log" fits a power law, "linear" a polynomial"""
     snr_cut: float | None = 5.0
     """Skip the fit below this frequency-averaged SNR; None fits everything"""
-    compute_model_error: bool = False
-    """Also compute the per-pixel model error (3D fit path only)"""
+    model_error: ModelErrorType | None = None
+    """Propagate the fit covariance to a model error; None skips it"""
     n_error_samples: int = 1000
-    """Monte-Carlo samples for the model error"""
+    """Monte-Carlo samples for `model_error="monte_carlo"`"""
     robust_loss: RobustLoss = "cauchy"
     """Downweight channels far from the model; "linear" is plain least squares"""
     f_scale: float = 3.0
@@ -71,6 +75,12 @@ class StokesIFitOptions:
             raise ValueError(msg)
         if self.snr_cut is not None and self.snr_cut < 0:
             msg = f"snr_cut must be non-negative, got {self.snr_cut}."
+            raise ValueError(msg)
+        if self.model_error not in (None, "monte_carlo", "linear"):
+            msg = (
+                "model_error must be None, 'monte_carlo' or 'linear', "
+                f"got {self.model_error!r}."
+            )
             raise ValueError(msg)
         if self.n_error_samples < 1:
             msg = f"n_error_samples must be >= 1, got {self.n_error_samples}."
@@ -456,6 +466,30 @@ def _spectral_index(
     Returns:
         NDArray[np.float64]: Spectral index of each model.
     """
+    alpha: NDArray[np.float64] = _log_slope_at_ref(
+        np.log(np.abs(models)), freq_arr_hz, ref_freq_hz
+    )
+    return alpha
+
+
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+def _log_slope_at_ref(
+    ln_models: NDArray[np.float64], freq_arr_hz: NDArray[np.float64], ref_freq_hz: float
+) -> NDArray[np.float64]:
+    """d y / d ln nu of each row y of `ln_models` at the reference frequency, as
+    `np.gradient` and `np.interp` on ascending frequency. Linear in `ln_models`.
+
+    Args:
+        ln_models (NDArray[np.float64]): One curve per row, e.g. ln I.
+        freq_arr_hz (NDArray[np.float64]): Channel frequencies, in any order.
+        ref_freq_hz (float): Reference frequency.
+
+    Raises:
+        ValueError: With fewer than two channels.
+
+    Returns:
+        NDArray[np.float64]: Slope of each row.
+    """
     if freq_arr_hz.size < 2:
         msg = "A spectral index needs at least two channels."
         raise ValueError(msg)
@@ -464,10 +498,10 @@ def _spectral_index(
     ln_ref = np.log(ref_freq_hz)
     # np.gradient: second order inside, one-sided at the ends
     dx1, dx2 = np.diff(ln_freq)[:-1], np.diff(ln_freq)[1:]
-    alpha = np.empty(models.shape[0])
+    alpha = np.empty(ln_models.shape[0])
     slope = np.empty(ln_freq.size)
-    for row in range(models.shape[0]):
-        ln_model = np.log(np.abs(models[row][sort]))
+    for row in range(ln_models.shape[0]):
+        ln_model = ln_models[row][sort]
         slope[0] = (ln_model[1] - ln_model[0]) / (ln_freq[1] - ln_freq[0])
         slope[-1] = (ln_model[-1] - ln_model[-2]) / (ln_freq[-1] - ln_freq[-2])
         slope[1:-1] = (
@@ -1099,26 +1133,84 @@ def draw_model_samples(
     return fit.stokes_i_model_func(x_arr, *samples.T[:, :, np.newaxis])
 
 
-def sample_model_error(
-    fit: FitResult,
-    x_arr: NDArray[np.float64],
-    n_error_samples: int,
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Median model and 1-sigma (16th/84th-percentile) error via Monte-Carlo
-    over the fit covariance, evaluated at `x_arr = freq / ref_freq`."""
-    return _model_percentiles(draw_model_samples(fit, x_arr, n_error_samples))
-
-
-def _model_percentiles(
-    samples: NDArray[np.float64],
-) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Median and 16th to 84th percentile spread of model samples, per channel"""
+def _half_spread(samples: NDArray[np.float64]) -> NDArray[np.float64]:
+    """1-sigma error from samples along axis 0: half the 16th to 84th percentile
+    range, which is sigma for a Gaussian"""
     # nanpercentile goes column by column; percentile is the same without NaN
     percentile = np.nanpercentile if np.isnan(samples).any() else np.percentile
-    low, median, high = percentile(samples, [16, 50, 84], axis=0)
-    error = np.abs(high - low)
+    low, high = percentile(samples, [16, 84], axis=0)
+    error = np.asarray(np.abs(high - low) / 2.0)
     error[error > 1e99] = np.nan  # guard numerical overflow
-    return median, error
+    return error
+
+
+def model_jacobian(
+    popt: ArrayLike, x_arr: NDArray[np.float64], log_model: bool
+) -> NDArray[np.float64]:
+    """Derivative of the `power_law` or `polynomial` model in each parameter, at
+    `x_arr = freq / ref_freq`. Shape (len(x_arr), len(popt))."""
+    params = np.asarray(popt, dtype=np.float64)
+    powers = np.asarray(x_arr, dtype=np.float64)[:, np.newaxis]
+    if log_model:
+        powers = np.log10(powers)
+    powers = powers ** np.arange(params.size)
+    if not log_model:
+        return powers
+    # flux * 10**(sum_i p_i log10(x)**i): flux scales it, each p_i adds ln(10) log10(x)**i
+    shape = 10.0 ** (powers[:, 1:] @ params[1:])
+    jacobian: NDArray[np.float64] = (
+        np.log(10.0) * params[0] * shape[:, np.newaxis] * powers
+    )
+    jacobian[:, 0] = shape
+    return jacobian
+
+
+def _linear_variance(
+    jacobian: NDArray[np.float64], pcov: ArrayLike
+) -> NDArray[np.float64]:
+    """diag(J C J^T), clipped at zero against rounding in a near-singular C"""
+    cov = np.asarray(pcov, dtype=np.float64)
+    variance = np.einsum("...j,jk,...k->...", jacobian, cov, jacobian)
+    return np.asarray(np.maximum(variance, 0.0))
+
+
+def stokes_i_model_error(
+    fit: FitResult,
+    freq_arr_hz: NDArray[np.float64],
+    ref_freq_hz: float,
+    fit_options: StokesIFitOptions,
+) -> NDArray[np.float64]:
+    """1-sigma error of the fitted model per channel, propagated from the fit
+    covariance by `fit_options.model_error` (which must not be None)."""
+    x_arr = freq_arr_hz / ref_freq_hz
+    if fit_options.model_error == "linear":
+        jacobian = model_jacobian(fit.popt, x_arr, fit_options.fit_function == "log")
+        return np.sqrt(_linear_variance(jacobian, fit.pcov))
+    return _half_spread(draw_model_samples(fit, x_arr, fit_options.n_error_samples))
+
+
+def linear_alpha_error(
+    fit: FitResult,
+    freq_arr_hz: NDArray[np.float64],
+    ref_freq_hz: float,
+    log_model: bool,
+) -> float:
+    """1-sigma error of the spectral index at the reference frequency, propagated
+    linearly from the fit covariance.
+
+    The spectral index is linear in ln I (`_log_slope_at_ref`), so its gradient
+    in the parameters is that slope taken of d ln I / dp = J / I.
+    """
+    x_arr = freq_arr_hz / ref_freq_hz
+    popt = np.asarray(fit.popt, dtype=np.float64)
+    jacobian = model_jacobian(popt, x_arr, log_model)
+    model = fit.stokes_i_model_func(x_arr, *popt)
+    gradient = _log_slope_at_ref(
+        np.ascontiguousarray((jacobian / model[:, np.newaxis]).T),
+        np.ascontiguousarray(freq_arr_hz, dtype=np.float64),
+        ref_freq_hz,
+    )
+    return float(np.sqrt(_linear_variance(gradient, fit.pcov)))
 
 
 def fit_stokes_i_model(
@@ -1191,9 +1283,9 @@ class StokesIFitCubes(NamedTuple):
     coeff_error_cube: da.Array
     """Marginal 1-sigma error per term, (n_coeff, ny, nx)."""
     model_error_cube: da.Array | None
-    """Monte-Carlo model error (n_freq, ny, nx); None without `compute_model_error`."""
+    """1-sigma model error (n_freq, ny, nx); None without `model_error`."""
     alpha_error_map: da.Array | None
-    """Monte-Carlo alpha error (ny, nx); None without `compute_model_error`."""
+    """1-sigma alpha error (ny, nx); None without `model_error`."""
 
 
 def fit_stokes_cube(
@@ -1208,7 +1300,7 @@ def fit_stokes_cube(
 
     All come from one per-pixel fit pass (`_fit_stokes_i_block`), so the terms and
     their marginal errors cost nothing beyond the fit already being run, and the
-    optional Monte-Carlo error cube and alpha error reuse the same fit rather than
+    optional model error cube and alpha error reuse the same fit rather than
     refitting. Alpha, order and the terms are NaN for pixels that were not fitted.
     `stokes_i_error` is a per-channel 1D array (n_freq,), a per-pixel error cube
     (n_freq, ny, nx), or None.
@@ -1218,7 +1310,7 @@ def fit_stokes_cube(
 
     n_freq = int(stokes_i.shape[0])
     planes = _block_planes(
-        n_freq, abs(fit_options.fit_order) + 1, fit_options.compute_model_error
+        n_freq, abs(fit_options.fit_order) + 1, fit_options.model_error is not None
     )
     # A per-pixel reference must be sliced per block, so it travels as a
     # positional array argument, last in `arrays`.
@@ -1379,9 +1471,9 @@ class BlockPlanes(NamedTuple):
     coeff: slice
     coeff_error: slice
     model_error: slice | None
-    """None unless the Monte-Carlo error pass ran."""
+    """None unless the model error pass ran."""
     alpha_error: int | None
-    """None unless the Monte-Carlo error pass ran."""
+    """None unless the model error pass ran."""
     n_out: int
     """Total planes in the block."""
 
@@ -1390,7 +1482,7 @@ def _block_planes(n_freq: int, n_coeff: int, with_error: bool) -> BlockPlanes:
     """Lay out the block `_fit_stokes_i_block` stacks its outputs into.
 
     Everything the fit hands over for free comes first, so those planes sit in the
-    same place whether or not the Monte-Carlo error pass was asked for.
+    same place whether or not the model error pass was asked for.
     """
     coeff = slice(n_freq + 2, n_freq + 2 + n_coeff)
     coeff_error = slice(coeff.stop, coeff.stop + n_coeff)
@@ -1417,16 +1509,26 @@ def _write_error_planes(
     fit: FitResult,
     freq_arr_hz: NDArray[np.float64],
     ref_freq_hz: float,
-    n_error_samples: int,
+    fit_options: StokesIFitOptions,
 ) -> None:
-    """Per-channel model error and alpha error, from one Monte-Carlo draw."""
+    """Per-channel model error and alpha error, by `fit_options.model_error`.
+    The Monte-Carlo takes both from one draw."""
     assert planes.model_error is not None
     assert planes.alpha_error is not None
-    samples = draw_model_samples(fit, freq_arr_hz / ref_freq_hz, n_error_samples)
-    out[planes.model_error, y, x] = _model_percentiles(samples)[1]
+    if fit_options.model_error == "linear":
+        out[planes.model_error, y, x] = stokes_i_model_error(
+            fit, freq_arr_hz, ref_freq_hz, fit_options
+        )
+        out[planes.alpha_error, y, x] = linear_alpha_error(
+            fit, freq_arr_hz, ref_freq_hz, fit_options.fit_function == "log"
+        )
+        return
+    samples = draw_model_samples(
+        fit, freq_arr_hz / ref_freq_hz, fit_options.n_error_samples
+    )
+    out[planes.model_error, y, x] = _half_spread(samples)
     alpha_samples = _alpha_at_ref(samples, freq_arr_hz, ref_freq_hz)
-    a_low, a_high = np.nanpercentile(alpha_samples, [16, 84])
-    out[planes.alpha_error, y, x] = abs(a_high - a_low)
+    out[planes.alpha_error, y, x] = _half_spread(alpha_samples)
 
 
 RefFreqHz: TypeAlias = float | NDArray[np.float64]
@@ -1457,9 +1559,9 @@ def _fit_stokes_i_block(
     Returns a stacked block of shape (n_out, cy, cx), laid out by `_block_planes`:
     the model cube, the fitted spectral index alpha at the reference frequency,
     the fitted polynomial order (`len(popt) - 1`), and the fit's own terms and
-    their marginal errors. With `fit_options.compute_model_error` a per-channel
-    model error and an alpha error follow, both from one Monte-Carlo over the same
-    per-pixel fit covariance, so they cost no extra fit.
+    their marginal errors. With `fit_options.model_error` a per-channel model
+    error and an alpha error follow, both propagated from the same per-pixel fit
+    covariance, so they cost no extra fit.
 
     `arrays` is `(i_block,)` or `(i_block, err_block)`, optionally followed by a
     per-pixel `ref_freq_hz` block when `has_ref_block`; the error cube is
@@ -1493,12 +1595,12 @@ def _fit_stokes_i_block(
     )
     options = _spectra_fit_options(fit_options)
     planes = _block_planes(
-        n_freq, abs(fit_options.fit_order) + 1, fit_options.compute_model_error
+        n_freq, abs(fit_options.fit_order) + 1, fit_options.model_error is not None
     )
     out = np.full((planes.n_out, cy, cx), np.nan, dtype=np.float64)
     # The model errors need each fit's covariance, so every pixel takes the
     # per-pixel path. Otherwise only those the compiled fit leaves to scipy do.
-    if fit_options.compute_model_error:
+    if fit_options.model_error is not None:
         fit = _empty_spectra_fit(cy * cx, n_freq, abs(fit_options.fit_order) + 1)
         pixels = np.arange(cy * cx)
     else:
@@ -1527,7 +1629,10 @@ def _fit_stokes_i_block(
                 np.ascontiguousarray(pixel_fit.popt, dtype=np.float64),
                 np.ascontiguousarray(pixel_fit.pcov, dtype=np.float64),
             )
-            if fit_options.compute_model_error and fit.status[spec] == FitStatus.FITTED:
+            if (
+                fit_options.model_error is not None
+                and fit.status[spec] == FitStatus.FITTED
+            ):
                 _write_error_planes(
                     out,
                     y,
@@ -1536,7 +1641,7 @@ def _fit_stokes_i_block(
                     pixel_fit,
                     freq_arr_hz,
                     ref_freq_for_pixel(ref_freq_hz, y, x),
-                    fit_options.n_error_samples,
+                    fit_options,
                 )
     out[planes.model] = fit.model.T.reshape(n_freq, cy, cx)
     out[planes.alpha] = fit.alpha.reshape(cy, cx)
