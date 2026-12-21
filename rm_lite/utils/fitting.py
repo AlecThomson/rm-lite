@@ -1387,8 +1387,9 @@ def pixel_power_law_indices(
         fit_options (StokesIFitOptions): Loss, its scale and the SNR cut.
 
     Returns:
-        NDArray[np.floating]: Indices, (ny, nx): NaN below the SNR cut, as the
-            Stokes I fit skips those pixels, and 0 where the fit gives none.
+        NDArray[np.floating]: Indices, (ny, nx): NaN where Stokes I is blank or
+            below the SNR cut, as the Stokes I fit skips those pixels, and 0
+            where the fit gives none.
     """
     error = (
         da.zeros_like(stokes_i)
@@ -1420,7 +1421,7 @@ def _power_law_index_block(
     for y in range(cy):
         for x in range(cx):
             spectrum, error = i_block[:, y, x], err_block[:, y, x]
-            if (
+            if not np.isfinite(spectrum).any() or (
                 fit_options.snr_cut is not None
                 and stokes_i_snr(spectrum, error) < fit_options.snr_cut
             ):

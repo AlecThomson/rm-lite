@@ -830,6 +830,16 @@ def rmsynth_3d(
     noise_weight_arr = weight_arr
     weight_alpha: float | NDArray[np.floating] | None = None
     if stokes_i_source is not None and weighting is not None:
+        if (
+            fdf_options.stokes_i_weight_alpha == "per_pixel"
+            and stokes_i_model is None
+            and stokes_i_error is None
+            and estimate_stokes_i_noise
+        ):
+            # The per-pixel index needs the noise for its SNR cut
+            stokes_i_error = estimate_single_stokes_channel_noise(
+                cast(da.Array, stokes_i_source.rechunk(stokes_q.chunks))
+            )
         weight_alpha = _stokes_i_weight_alpha(
             fdf_options,
             stokes_i_source,

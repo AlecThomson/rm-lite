@@ -940,11 +940,17 @@ def test_rmsynth_batch_row_does_not_depend_on_the_rest() -> None:
 
 @pytest.mark.parametrize(
     "case",
-    ["one_spectrum", "same_noise", "different_noise_shapes", "stokes_i_pinned"],
+    [
+        "one_spectrum",
+        "same_noise",
+        "pinned_reference",
+        "different_noise_shapes",
+        "stokes_i_pinned",
+    ],
 )
 def test_rmsynth_batch_flagged_in_every_spectrum_is_the_1d_results(case: str) -> None:
-    """Channels flagged in every spectrum carry no weight, so a reference shared
-    because the weights look alike is still each spectrum's own."""
+    """Channels flagged in every spectrum carry no weight, so a reference and RMSF
+    shared because the weights look alike are still each spectrum's own."""
     data = noisy_batch()
     rows = [0] if case == "one_spectrum" else [0, 2, 3]
     pol = data.complex_pol_arr[rows].copy()
@@ -957,9 +963,11 @@ def test_rmsynth_batch_flagged_in_every_spectrum_is_the_1d_results(case: str) ->
     per_spectrum: dict[str, Any] = {}
     if case == "one_spectrum":
         pol[:, 100:110] = np.nan
-    elif case == "same_noise":
+    elif case in ("same_noise", "pinned_reference"):
         pol[:, 50:170] = np.nan
         pol_error = np.broadcast_to(pol_error[0], pol.shape).copy()
+        if case == "pinned_reference":
+            kwargs["lam_sq_0_m2"] = 0.1
     elif case == "different_noise_shapes":
         rng = np.random.default_rng(5)
         pol_error *= rng.uniform(0.5, 2.0, pol.shape)
@@ -989,6 +997,10 @@ def test_rmsynth_batch_flagged_in_every_spectrum_is_the_1d_results(case: str) ->
     ]
     assert_frames_close(
         batch.fdf_parameters, pl.concat([r.fdf_parameters for r in one_by_one])
+    )
+    assert_frames_close(
+        run_rmclean_from_synth_batch(batch).fdf_parameters,
+        pl.concat([run_rmclean_from_synth(r).fdf_parameters for r in one_by_one]),
     )
 
 

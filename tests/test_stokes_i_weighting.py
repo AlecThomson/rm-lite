@@ -322,27 +322,39 @@ def test_per_pixel_weight_alpha_fits_each_pixel() -> None:
         )
 
 
-def test_per_pixel_weight_alpha_skips_blank_sky() -> None:
-    """Pixels below the SNR cut get no index and stay out of the reference
-    lambda^2, which the few sources alone set."""
+@pytest.mark.parametrize("stokes_i_from", ["error", "estimated_error", "model"])
+def test_per_pixel_weight_alpha_skips_blank_sky(stokes_i_from: str) -> None:
+    """Pixels below the SNR cut, or blank in a supplied model, get no index and
+    stay out of the reference lambda^2, which the few sources alone set."""
     rng = np.random.default_rng(2)
     ny, nx, sigma = 6, 6, 1e-3
     alpha_true = np.array([-0.3, -0.8, -1.5])
-    stokes_i = rng.normal(0, sigma, (FREQ_ARR_HZ.size, ny, nx))
+    model = np.full((FREQ_ARR_HZ.size, ny, nx), np.nan)
     for x, alpha in enumerate(alpha_true):
-        stokes_i[:, 0, x] += 0.2 * stokes_i_template(FREQ_ARR_HZ, alpha)
+        model[:, 0, x] = 0.2 * stokes_i_template(FREQ_ARR_HZ, alpha)
+    stokes_i = np.nan_to_num(model) + rng.normal(0, sigma, model.shape)
     stokes_q, stokes_u = thin_source(stokes_i, frac_pol=0.1, sigma=sigma)
     chunks = (-1, 3, 3)
+    stokes_i_kwargs: dict[str, Any] = {
+        "error": {
+            "stokes_i": da.from_array(stokes_i, chunks=chunks),
+            "stokes_i_error": np.full(FREQ_ARR_HZ.size, sigma),
+        },
+        "estimated_error": {
+            "stokes_i": da.from_array(stokes_i, chunks=chunks),
+            "estimate_stokes_i_noise": True,
+        },
+        "model": {"stokes_i_model": da.from_array(model, chunks=chunks)},
+    }[stokes_i_from]
     synth = rmsynth_3d(
         da.from_array(stokes_q, chunks=chunks),
         da.from_array(stokes_u, chunks=chunks),
         FREQ_ARR_HZ,
         weight_arr=np.full(FREQ_ARR_HZ.size, 1 / sigma**2),
-        stokes_i=da.from_array(stokes_i, chunks=chunks),
-        stokes_i_error=np.full(FREQ_ARR_HZ.size, sigma),
         stokes_i_weight_alpha="per_pixel",
         d_phi_radm2=2.0,
         phi_max_radm2=400.0,
+        **stokes_i_kwargs,
     )
     alpha_map = np.asarray(synth.stokes_i_weight_alpha)
     alpha_fit = alpha_map[0, : alpha_true.size]
