@@ -1069,7 +1069,7 @@ def test_channel_noise_warns_on_spatially_chunked_input(
     stokes_q = rng.normal(0, 1, (4, 8, 8))
     stokes_u = rng.normal(0, 1, (4, 8, 8))
 
-    with caplog.at_level("WARNING"):
+    with caplog.at_level(logging.WARNING, logger="rm-lite"):
         estimate_channel_noise_mad(chunked(stokes_q, 4, 4), chunked(stokes_u, 4, 4))
 
     assert "whole image planes" in caplog.text

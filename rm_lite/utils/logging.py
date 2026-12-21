@@ -51,7 +51,9 @@ class CustomFormatter(logging.Formatter):
 
 
 def get_logger(name: str = "rm-lite", attach_handler: bool = True) -> logging.Logger:
-    """A logger at INFO, with rm-lite's formatter attached.
+    """A logger at ERROR, with rm-lite's formatter attached.
+
+    Lower it to see progress and notes, e.g. `logger.setLevel(logging.INFO)`.
 
     Args:
         name (str, optional): Logger name. Defaults to "rm-lite".
@@ -62,12 +64,11 @@ def get_logger(name: str = "rm-lite", attach_handler: bool = True) -> logging.Lo
     """
     logging.captureWarnings(True)
     logger = logging.getLogger(name)
-    logger.setLevel(logging.INFO)
+    logger.setLevel(logging.ERROR)
 
     if attach_handler:
-        # Create console handler and set level to debug
+        # The logger's level decides what is shown, so lowering it is enough
         ch = logging.StreamHandler()
-        ch.setLevel(logging.INFO)
 
         # Add formatter to ch
         ch.setFormatter(CustomFormatter())
@@ -103,13 +104,17 @@ def quiet_logs(level: int = logging.WARNING) -> Iterator[None]:
         if not _quiet_state.active_levels:
             _quiet_state.level_before_quiet = logger.level
         _quiet_state.active_levels.append(level)
-        logger.setLevel(max(_quiet_state.active_levels))
+        logger.setLevel(
+            max(_quiet_state.level_before_quiet, *_quiet_state.active_levels)
+        )
     try:
         yield
     finally:
         with _quiet_state.lock:
             _quiet_state.active_levels.remove(level)
             if _quiet_state.active_levels:
-                logger.setLevel(max(_quiet_state.active_levels))
+                logger.setLevel(
+                    max(_quiet_state.level_before_quiet, *_quiet_state.active_levels)
+                )
             else:
                 logger.setLevel(_quiet_state.level_before_quiet)
