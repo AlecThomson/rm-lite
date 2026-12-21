@@ -615,9 +615,7 @@ def run_rmsynth_batch(
     axis. The options mean what they do in `rmsynth_3d`, with a spectrum for a
     pixel, but the reference lambda^2 and weighting spectral index default to
     "per_pixel": each spectrum's own, so each row is what `run_rmsynth` gives
-    that spectrum, whatever else is in the batch. Each spectrum then has its own
-    RMSF. Spectra with the same flags, and errors that differ only by a constant
-    factor, share one once the weighting spectral index is pinned or "auto".
+    that spectrum, whatever else is in the batch.
 
     Args:
         freq_arr_hz (NDArray[np.floating]): Frequencies in Hz, (n_chan,).
@@ -674,6 +672,8 @@ def run_rmsynth_batch(
     real_qu_error = np.abs(complex_pol_error.real + complex_pol_error.imag) / 2.0
     with np.errstate(divide="ignore"):
         weight_arr = (1.0 / real_qu_error**2).astype(real_dtype)
+    # A flagged channel has no weight, as in 1D, so a shared reference skips it
+    weight_arr = np.where(qu_flagged, 0, weight_arr).astype(real_dtype)
     shared_error = bool((weight_arr == weight_arr[:1]).all())
     differently_flagged = bool((qu_flagged != qu_flagged[:1]).any())
     with np.errstate(invalid="ignore"):

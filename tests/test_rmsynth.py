@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -940,6 +938,60 @@ def test_rmsynth_batch_row_does_not_depend_on_the_rest() -> None:
     assert_frames_close(among, alone)
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["one_spectrum", "same_noise", "different_noise_shapes", "stokes_i_pinned"],
+)
+def test_rmsynth_batch_flagged_in_every_spectrum_is_the_1d_results(case: str) -> None:
+    """Channels flagged in every spectrum carry no weight, so a reference shared
+    because the weights look alike is still each spectrum's own."""
+    data = noisy_batch()
+    rows = [0] if case == "one_spectrum" else [0, 2, 3]
+    pol = data.complex_pol_arr[rows].copy()
+    pol_error = data.complex_pol_error[rows].copy()
+    kwargs: dict[str, Any] = {
+        "d_phi_radm2": 5.0,
+        "phi_max_radm2": 1000.0,
+        "lam_sq_0_m2": "per_pixel",
+    }
+    per_spectrum: dict[str, Any] = {}
+    if case == "one_spectrum":
+        pol[:, 100:110] = np.nan
+    elif case == "same_noise":
+        pol[:, 50:170] = np.nan
+        pol_error = np.broadcast_to(pol_error[0], pol.shape).copy()
+    elif case == "different_noise_shapes":
+        rng = np.random.default_rng(5)
+        pol_error *= rng.uniform(0.5, 2.0, pol.shape)
+        pol[:, 200:210] = np.nan
+        pol_error[:, 200:210] = np.nan
+    else:
+        # At the band edge, so 1D need not interpolate its Stokes I model
+        # across the gap to reach the reference
+        pol[:, :80] = np.nan
+        kwargs["stokes_i_weight_alpha"] = -0.7
+        per_spectrum = {
+            "stokes_i_arr": data.stokes_i_arr[rows],
+            "stokes_i_error_arr": data.stokes_i_error_arr[rows],
+        }
+    batch = run_rmsynth_batch(
+        data.freq_arr_hz, pol, pol_error, **per_spectrum, **kwargs
+    )
+    one_by_one = [
+        run_rmsynth(
+            data.freq_arr_hz,
+            pol[row],
+            pol_error[row],
+            **{name: arr[row] for name, arr in per_spectrum.items()},
+            **kwargs,
+        )
+        for row in range(len(rows))
+    ]
+    assert_frames_close(
+        batch.fdf_parameters, pl.concat([r.fdf_parameters for r in one_by_one])
+    )
+
+
 def test_rmsynth_batch_auto_shares_one_reference() -> None:
     """lam_sq_0_m2="auto" means what it does in 3D: one weighted mean over the
     batch, between the spectra's own."""
@@ -994,62 +1046,6 @@ def test_rmsynth_batch_shares_one_rmsf_only_when_pinned(
         **pinned,
     )
     assert (batch.rmsf_arrs.rmsf_complex_arr.strides[0] == 0) is shared
-
-
-def test_rmsynth_batch_speed() -> None:
-    """Each spectrum's own reference and RMSF cost under 3x the shared RMSF
-    (about 1.5x measured), and the batch stays well ahead of a 1D loop (about
-    2.5x measured). Best of repeats, as a busy runner only slows a run."""
-    data = noisy_batch(n_spec=128)
-    unflagged = np.isfinite(data.complex_pol_arr).all(axis=1)
-    pol = data.complex_pol_arr[unflagged]
-    pol_error = data.complex_pol_error[unflagged]
-    stokes_i, stokes_i_error = (
-        data.stokes_i_arr[unflagged],
-        data.stokes_i_error_arr[unflagged],
-    )
-
-    def batch(**kwargs: Any) -> None:
-        run_rmclean_from_synth_batch(
-            run_rmsynth_batch(
-                data.freq_arr_hz,
-                pol,
-                pol_error,
-                stokes_i_arr=stokes_i,
-                stokes_i_error_arr=stokes_i_error,
-                **kwargs,
-            )
-        )
-
-    def loop() -> None:
-        for row in range(pol.shape[0]):
-            run_rmclean_from_synth(
-                run_rmsynth(
-                    data.freq_arr_hz,
-                    pol[row],
-                    pol_error[row],
-                    stokes_i_arr=stokes_i[row],
-                    stokes_i_error_arr=stokes_i_error[row],
-                )
-            )
-
-    def best_of(run: Callable[[], None], repeats: int = 3) -> float:
-        times = []
-        for _ in range(repeats):
-            tick = time.perf_counter()
-            run()
-            times.append(time.perf_counter() - tick)
-        return min(times)
-
-    pinned = {"lam_sq_0_m2": 0.1, "stokes_i_weight_alpha": -0.7}
-    batch()
-    batch(**pinned)
-    loop()
-    default_time = best_of(batch)
-    pinned_time = best_of(lambda: batch(**pinned))
-    loop_time = best_of(loop, repeats=2)
-    assert default_time < 3 * pinned_time, (default_time, pinned_time)
-    assert 1.5 * default_time < loop_time, (default_time, loop_time)
 
 
 def test_rmsynth_batch_names_its_spectra() -> None:

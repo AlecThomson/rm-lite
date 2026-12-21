@@ -754,8 +754,9 @@ def rmsynth_3d(
             spectral index; None keeps 1/sigma^2. Defaults to "global".
         stokes_i_weight_alpha (float | WeightAlphaMode, optional): Spectral index
             the weights start from, "auto" to fit the field-averaged Stokes I, or
-            "per_pixel" to fit each pixel's own, which gives each its own RMSF.
-            Pin it to share one RMSF between fields. Defaults to "auto".
+            "per_pixel" to fit each pixel above `stokes_i_snr_cut`, which gives
+            each its own RMSF. Pin it to share one RMSF between fields.
+            Defaults to "auto".
         model_error ("monte_carlo" | "linear" | None, optional): Also propagate the
             fit covariance to a model error cube and alpha error map.
             Defaults to None.

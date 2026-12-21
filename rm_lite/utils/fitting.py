@@ -1377,17 +1377,18 @@ def pixel_power_law_indices(
     freq_arr_hz: NDArray[np.floating],
     fit_options: StokesIFitOptions,
 ) -> NDArray[np.floating]:
-    """`spectrum_power_law_index` of every pixel, 0 where it gives none.
+    """`spectrum_power_law_index` of every pixel above the SNR cut.
 
     Args:
         stokes_i (da.Array): Stokes I cube, (n_freq, ny, nx).
         stokes_i_error (NDArray[np.floating] | da.Array | None): Its errors,
             (n_freq,) or (n_freq, ny, nx); None for unweighted fits.
         freq_arr_hz (NDArray[np.floating]): Frequencies in Hz.
-        fit_options (StokesIFitOptions): Loss and its scale.
+        fit_options (StokesIFitOptions): Loss, its scale and the SNR cut.
 
     Returns:
-        NDArray[np.floating]: Indices, (ny, nx).
+        NDArray[np.floating]: Indices, (ny, nx): NaN below the SNR cut, as the
+            Stokes I fit skips those pixels, and 0 where the fit gives none.
     """
     error = (
         da.zeros_like(stokes_i)
@@ -1418,9 +1419,14 @@ def _power_law_index_block(
     alpha = np.zeros((cy, cx), dtype=np.float64)
     for y in range(cy):
         for x in range(cx):
-            value = spectrum_power_law_index(
-                freq_arr_hz, i_block[:, y, x], err_block[:, y, x], fit_options
-            )
+            spectrum, error = i_block[:, y, x], err_block[:, y, x]
+            if (
+                fit_options.snr_cut is not None
+                and stokes_i_snr(spectrum, error) < fit_options.snr_cut
+            ):
+                alpha[y, x] = np.nan
+                continue
+            value = spectrum_power_law_index(freq_arr_hz, spectrum, error, fit_options)
             if np.isfinite(value):
                 alpha[y, x] = value
     return alpha
