@@ -1,24 +1,41 @@
 # Performance
 
-The options that cost the most in 3D and batch, which share the same code. A
-plain run does one NUFFT per chunk and shares the RMSF, its width and the
-reference lambda^2 between pixels.
+The default settings are the fast case. The options below can make a run much
+slower or much larger in memory, so turn them on when you need what they give.
 
-| Kwarg                            | What it does                                        | Cost                                                                         | Benefit / use case                                                                                        |
-| -------------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `per_pixel_rmsf=True`            | Builds each pixel's own RMSF                        | A second NUFFT per pixel, and a cube `2 n_phi_double / n_phi` the FDF's size | CLEAN with each pixel's own response, where pixels have different channels or weights, as at mosaic edges |
-| `lam_sq_0_m2="per_pixel"`        | Refers each pixel to its own weighted mean lambda^2 | Turns on `per_pixel_rmsf`                                                    | Angles at each pixel's own reference where coverage varies; the maps are then at different wavelengths    |
-| `stokes_i_weighting="per_pixel"` | Weights each pixel by its own Stokes I model        | Turns on `per_pixel_rmsf`                                                    | Highest SNR in every pixel, giving up one RMSF across the map                                             |
-| `do_fit_rmsf=True`               | Fits the RMSF main lobe for its width               | One fit, or one per pixel with `per_pixel_rmsf`                              | True width for the RM error and restoring function, where weighting or flagging reshapes the main lobe    |
-| `stokes_i_robust_loss="cauchy"`  | Downweights Stokes I channels far from the model    | An iterative fit per pixel                                                   | Fit resists bad channels; `"linear"` is cheaper and best for Gaussian errors                              |
-| `fit_order` below 0              | Picks the Stokes I order by AIC                     | A fit per order per pixel                                                    | Spectral curvature that varies across the field                                                           |
-| `model_error="linear"`           | Propagates the Stokes I fit covariance              | A Jacobian per pixel                                                         | Model and spectral index errors, carried into the Q/U noise                                               |
-| `model_error="monte_carlo"`      | Propagates it by sampling                           | `n_error_samples` models per pixel                                           | The same errors, valid when the fit is poorly constrained                                                 |
-| `auto_mask`, `auto_threshold`    | SNR at which CLEAN starts and stops                 | Lower values clean more pixels for longer                                    | Fainter components, at the risk of cleaning noise                                                         |
-| `multiscale=True`                | Cleans with kernels at several Faraday depth scales | One pixel at a time, at each scale                                           | Models Faraday-thick sources; still experimental                                                          |
+They apply to cubes (`rmsynth_3d`, `run_rmclean_from_synth` in
+`rm_lite.tools_3d`) and to batches of spectra (`run_rmsynth_batch`,
+`run_rmclean_from_synth_batch` in `rm_lite.tools_1d`). Cost is a rough guide,
+compared with RM-synthesis at the defaults: low adds a fraction of that time,
+medium a few times it, and high ten times or more.
 
-Weights that differ in shape between pixels also turn on the per-pixel RMSF. In
-a batch, so does one spectrum flagged differently from the rest, for every
-spectrum; run such spectra on their own to keep the rest cheap. `rmsynth_3d`
-logs the reason at INFO level. For chunk sizes against worker memory, see the
+| Option                                   | Default    | What it does                                                                                           | Cost                                                                    | Use it when                                                                                                                       |
+| ---------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `per_pixel_rmsf=True` (cubes)            | `False`    | Computes an RMSF for every pixel, where the default computes one for the whole cube                    | Medium, mostly memory: the RMSF cube is several times the FDF cube      | Pixels have different channels flagged or different weights, as at the edges of a mosaic. A shared RMSF is wrong for those pixels |
+| `lam_sq_0_m2="per_pixel"`                | `"auto"`   | Gives each pixel its own reference $\lambda^2$, from its own weights                                   | Medium, and turns on `per_pixel_rmsf`                                   | Coverage varies across the field. Angles are then at a different $\lambda^2$ in each pixel, so not directly comparable            |
+| `stokes_i_weighting="per_pixel"`         | `"global"` | Weights each pixel's channels by its own Stokes I model                                                | Medium, and turns on `per_pixel_rmsf`                                   | You want the best signal-to-noise in each pixel, and can accept an RMSF that changes with spectral index                          |
+| `do_fit_rmsf=True`                       | `False`    | Measures the RMSF width with a fit, where the default uses $3.8 / (\lambda^2_{max} - \lambda^2_{min})$ | Low with one RMSF. High with a per-pixel RMSF, as every pixel is fitted | Uneven weighting or flagging changes the RMSF's shape, and you need accurate RM errors                                            |
+| `fit_order` below 0                      | `2`        | Fits each Stokes I order up to `abs(fit_order)` and keeps the best                                     | Medium: one fit per order                                               | Spectral curvature varies across the field                                                                                        |
+| `model_error="linear"`                   | `None`     | Gives errors on the Stokes I model and spectral index, and adds them to the Q/U noise                  | Medium                                                                  | You need those errors and the sources are bright                                                                                  |
+| `model_error="monte_carlo"`              | `None`     | The same errors, from `n_error_samples` random models per pixel                                        | High, and grows with `n_error_samples`                                  | The Stokes I fit is poorly constrained, for faint sources or high orders                                                          |
+| `auto_mask`, `auto_threshold` (RM-CLEAN) | `7`, `1`   | Signal-to-noise above which CLEAN looks for components, and at which it stops                          | Lower values clean more pixels for longer                               | Faint emission matters. Set them too low and CLEAN models noise                                                                   |
+| `multiscale=True` (RM-CLEAN)             | `False`    | Cleans with components of several widths in Faraday depth                                              | High: cleans one pixel at a time, at each width                         | Sources are extended in Faraday depth. Still experimental                                                                         |
+
+## When a per-pixel RMSF switches on by itself
+
+`rmsynth_3d` also computes a per-pixel RMSF, at the same cost, when the weights
+differ in shape between pixels. Weights that are scaled copies of each other
+still share one RMSF.
+
+A batch does the same if even one spectrum has different channels flagged from
+the others: every spectrum then gets its own RMSF, and with `do_fit_rmsf=True`
+every one is fitted. Put spectra with unusual flagging in a batch of their own.
+The results are the same, and the rest stay fast.
+
+`rm-lite` logs when and why this happens, at INFO level.
+
+## Memory
+
+Cubes are processed in pieces, and each piece needs a few times its own size in
+memory. See "Sizing chunks for a worker's memory" in the
 [parallel 3D notebook](examples/parallel_3d_dask.ipynb).
