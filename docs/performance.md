@@ -34,8 +34,23 @@ and the rest of the batch stays fast.
 
 `rm-lite` logs when and why this happens, at INFO level.
 
+## Threads and processes
+
+Cubes and batches run on dask, which uses threads by default. Most of the work
+gets faster with more threads: RM-synthesis, the Stokes I fits, model errors and
+RM-CLEAN all run compiled code that lets threads work at the same time.
+
+Fitting each pixel's RMSF width (`do_fit_rmsf=True` when each pixel has its own
+RMSF) is the exception. It runs in Python, where only one thread works at a
+time, so more threads can make it slower than one. Use worker processes for it,
+with `dask.config.set(scheduler="processes")` or a `distributed` cluster.
+Starting processes takes a few seconds, so this pays off on large cubes.
+
+Leave `nufft_nthreads` at its default of 1. Dask then gives each chunk one
+thread, and finufft does not compete with it for cores.
+
 ## Memory
 
 Cubes are processed in pieces, and each piece needs a few times its own size in
-memory. See "Sizing chunks for a worker's memory" in the
-[parallel 3D notebook](examples/parallel_3d_dask.ipynb).
+memory. The [parallel 3D notebook](examples/parallel_3d_dask.ipynb) covers
+memory, threads and processes in more detail.
