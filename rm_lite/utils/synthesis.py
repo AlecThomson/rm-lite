@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import warnings
 from collections.abc import Mapping
@@ -51,7 +52,7 @@ from rm_lite.utils.fitting import (
     model_noise_floor,
     stokes_i_model_error,
 )
-from rm_lite.utils.logging import logger
+from rm_lite.utils.logging import TqdmToLogger, logger
 from rm_lite.utils.spectra import faraday_simple_spectrum
 
 
@@ -1992,6 +1993,57 @@ def inverse_rmsynth_nufft(
     return np.asarray(np.squeeze(pol_cube_inv).astype(np.complex128))
 
 
+def fit_rmsf_widths(
+    rmsf_arr: NDArray[np.complexfloating],
+    phi_double_arr_radm2: NDArray[np.floating],
+    fwhm_rmsf_radm2: float,
+    fitting_size: float = 1.25,
+    fit_real: bool = False,
+) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
+    """The fitted main-lobe FWHM of each RMSF in a stack, Faraday depth first.
+
+    Args:
+        rmsf_arr (NDArray[np.complexfloating]): RMSFs, (n_phi_double, ...).
+        phi_double_arr_radm2 (NDArray[np.floating]): Their Faraday depths.
+        fwhm_rmsf_radm2 (float): Analytic FWHM, the first guess and the value
+            where a fit fails.
+        fitting_size (float, optional): Fit window in analytic FWHMs, see
+            `fit_rmsf`. Defaults to 1.25.
+        fit_real (bool, optional): Fit the real part, not the amplitude.
+            Defaults to False.
+
+    Returns:
+        tuple[NDArray[np.float64], NDArray[np.bool_]]: The FWHMs and whether
+            each fit succeeded, shaped as the trailing axes of `rmsf_arr`.
+    """
+    spectra = nd_to_two_d(rmsf_arr)
+    fwhm_arr = np.full(spectra.shape[1], fwhm_rmsf_radm2, dtype=np.float64)
+    status_arr = np.zeros(spectra.shape[1], dtype=bool)
+    for i in trange(
+        spectra.shape[1],
+        desc="Fitting RMSF by pixel",
+        file=TqdmToLogger(logger, level=logging.INFO),
+        leave=False,
+        disable=spectra.shape[1] == 1 or not logger.isEnabledFor(logging.INFO),
+    ):
+        try:
+            fwhm_arr[i] = fit_rmsf(
+                rmsf_to_fit_arr=cast(
+                    "NDArray[np.floating]",
+                    spectra[:, i].real if fit_real else np.abs(spectra[:, i]),
+                ),
+                phi_double_arr_radm2=phi_double_arr_radm2,
+                fwhm_rmsf_radm2=fwhm_rmsf_radm2,
+                fitting_size=fitting_size,
+            )
+            status_arr[i] = True
+        except Exception as e:
+            logger.error(f"Failed to fit RMSF at pixel {i}: {e}")
+            logger.warning("Setting RMSF FWHM to default value.")
+    shape = rmsf_arr.shape[1:]
+    return fwhm_arr.reshape(shape), status_arr.reshape(shape)
+
+
 def get_rmsf_nufft(
     lambda_sq_arr_m2: NDArray[np.floating],
     phi_arr_radm2: NDArray[np.floating],
@@ -2185,27 +2237,13 @@ def get_rmsf_nufft(
     if do_fit_rmsf:
         logger.info("Fitting main lobe in each RMSF spectrum.")
         n_fitted = rmsf_cube.shape[1]
-        for i in trange(n_fitted, desc="Fitting RMSF by pixel", disable=n_fitted == 1):
-            try:
-                fitted_rmsf = fit_rmsf(
-                    rmsf_to_fit_arr=(
-                        rmsf_cube[:, i].real
-                        if do_fit_rmsf_real
-                        else np.abs(rmsf_cube[:, i])
-                    ),
-                    phi_double_arr_radm2=phi_double_arr_radm2,
-                    fwhm_rmsf_radm2=fwhm_rmsf_radm2,
-                    fitting_size=rmsf_fitting_size,
-                )
-                fit_status = True
-            except Exception as e:
-                logger.error(f"Failed to fit RMSF at pixel {i}: {e}")
-                logger.warning("Setting RMSF FWHM to default value.")
-                fitted_rmsf = fwhm_rmsf_radm2
-                fit_status = False
-
-            fwhm_rmsf_arr[i] = fitted_rmsf
-            fit_status_arr[i] = fit_status
+        fwhm_rmsf_arr[:n_fitted], fit_status_arr[:n_fitted] = fit_rmsf_widths(
+            rmsf_cube,
+            phi_double_arr_radm2=phi_double_arr_radm2,
+            fwhm_rmsf_radm2=fwhm_rmsf_radm2,
+            fitting_size=rmsf_fitting_size,
+            fit_real=do_fit_rmsf_real,
+        )
 
         if share_rmsf:
             # One spectrum was fitted, and it is every pixel's RMSF.
@@ -2321,7 +2359,7 @@ sigma_add_schema = pl.Schema(
 def get_fdf_parameters(
     fdf_arr: NDArray[np.complexfloating],
     phi_arr_radm2: NDArray[np.floating],
-    fwhm_rmsf_radm2: float,
+    fwhm_rmsf_radm2: float | NDArray[np.floating],
     freq_arr_hz: NDArray[np.floating],
     complex_pol_arr: NDArray[np.complexfloating],
     lambda_sq_arr_m2: NDArray[np.floating],
@@ -2334,9 +2372,10 @@ def get_fdf_parameters(
 ) -> pl.DataFrame:
     """Measure the standard parameters of one FDF or a stack of them.
 
-    One row per spectrum, `fdf_arr` being (n_phi,) or (n_spec, n_phi). Assumes
-    equal noise in Q and U. Moments leave out amplitudes below
-    `moment_threshold_snr` times the theoretical noise.
+    One row per spectrum, `fdf_arr` being (n_phi,) or (n_spec, n_phi), and
+    `fwhm_rmsf_radm2` one value or one per spectrum. Assumes equal noise in Q
+    and U. Moments leave out amplitudes below `moment_threshold_snr` times the
+    theoretical noise.
     """
     fdf_2d = np.atleast_2d(fdf_arr)
     n_spec, n_phi = fdf_2d.shape
@@ -2351,12 +2390,14 @@ def get_fdf_parameters(
     # Measure the noise away from the peak, more than 2 RMSF widths from it,
     # as RM-Tools does. With too little spectrum left, use all of it.
     d_phi = phi_arr_radm2[1] - phi_arr_radm2[0]
-    half_width_pix = int(np.ceil(2 * fwhm_rmsf_radm2 / d_phi))
+    half_width_pix = np.ceil(
+        2 * np.broadcast_to(fwhm_rmsf_radm2, (n_spec,)) / d_phi
+    ).astype(int)
     sample = np.arange(n_phi)
     mask = ~(
         has_peak[:, None]
-        & (sample >= peak_pi_index[:, None] - half_width_pix)
-        & (sample < peak_pi_index[:, None] + half_width_pix)
+        & (sample >= (peak_pi_index - half_width_pix)[:, None])
+        & (sample < (peak_pi_index + half_width_pix)[:, None])
     )
     mask[mask.mean(axis=-1) < 0.3] = True
 

@@ -1050,7 +1050,7 @@ class RMSynthArrays(NamedTuple):
     rmsf_arr: NDArray[np.complexfloating]
     """RMSF array"""
     fwhm_rmsf_arr: NDArray[np.floating]
-    """FWHM of the RMSF array"""
+    """FWHM of the RMSF array: one value, or one per pixel"""
     fdf_mask_arr: NDArray[np.bool_] | None = None
     """True where CLEAN may place components, shaped like the FDF"""
 
@@ -1230,7 +1230,11 @@ def rmclean(
     shared_rmsf = rmsf_arr_2d.strides[1] == 0
     iter_count_arr_2d = np.zeros(dirty_fdf_arr_2d.shape[1:], dtype=int)
     sub_minor_iter_arr_2d = np.zeros(dirty_fdf_arr_2d.shape[1:], dtype=int)
-    fwhm_rmsf_arr_2d = nd_to_two_d(rm_synth_arrays.fwhm_rmsf_arr)
+    # The RMSF width of each pixel, or one for all of them
+    fwhm_per_pixel = np.broadcast_to(
+        np.real(np.ravel(rm_synth_arrays.fwhm_rmsf_arr)), dirty_fdf_arr_2d.shape[1:]
+    )
+    shared_fwhm = bool((fwhm_per_pixel == fwhm_per_pixel[0]).all())
 
     # Initialise arrays to hold the residual FDF, clean components, clean FDF
     # Residual is initially copies of dirty FDF, so that pixels that are not
@@ -1244,7 +1248,7 @@ def rmclean(
     if multiscale:
         logger.warning("Multiscale RM-CLEAN enabled - note this is still experimental!")
         ms_options = multiscale_options or MultiscaleOptions()
-        rmsf_fwhm = float(np.nanmedian(np.real(fwhm_rmsf_arr_2d)))
+        rmsf_fwhm = float(np.nanmedian(fwhm_per_pixel))
         scales = default_scales(
             rm_synth_arrays.phi_arr_radm2,
             rmsf_fwhm,
@@ -1292,7 +1296,7 @@ def rmclean(
                 rm_synth_arrays.phi_double_arr_radm2,
                 ms_options.kernel,
             )
-            if shared_rmsf and todo.size
+            if shared_rmsf and shared_fwhm and todo.size
             else None
         )
     else:
@@ -1311,14 +1315,24 @@ def rmclean(
         disable=not logger.isEnabledFor(logging.INFO),
     ):
         if multiscale:
+            pixel_fwhm, pixel_scales = rmsf_fwhm, scales
+            if not shared_fwhm:
+                # The scales are in RMSF widths, so this pixel's own
+                pixel_fwhm = float(fwhm_per_pixel[pix_idx])
+                pixel_scales = default_scales(
+                    rm_synth_arrays.phi_arr_radm2,
+                    pixel_fwhm,
+                    ms_options,
+                    phi_max_scale_radm2=phi_max_scale_radm2,
+                )
             (clean_spec, resid_spec, model_spec, iters, sub_minor_iters) = (
                 multiscale_clean_spectrum(
                     dirty_fdf_spectrum=resid_fdf_arr_2d[:, pix_idx],
                     phi_arr_radm2=rm_synth_arrays.phi_arr_radm2,
                     phi_double_arr_radm2=rm_synth_arrays.phi_double_arr_radm2,
                     rmsf_spectrum=rmsf_arr_2d[:, pix_idx],
-                    rmsf_fwhm=rmsf_fwhm,
-                    scales=scales,
+                    rmsf_fwhm=pixel_fwhm,
+                    scales=pixel_scales,
                     clean_options=_options_at(flat_options, pix_idx),
                     multiscale_options=ms_options,
                     kernels=ms_kernels,
@@ -1336,7 +1350,7 @@ def rmclean(
                 phi_arr_radm2=rm_synth_arrays.phi_arr_radm2,
                 rmsf_arr=rmsf_arr_2d[:, 0] if shared_rmsf else rmsf_arr_2d[:, pix_idx],
                 phi_double_arr_radm2=rm_synth_arrays.phi_double_arr_radm2,
-                fwhm_rmsf_arr=fwhm_rmsf_arr_2d,
+                fwhm_rmsf_arr=fwhm_per_pixel[pix_idx],
                 fdf_mask_arr=None
                 if fdf_mask_arr_2d is None
                 else fdf_mask_arr_2d[:, pix_idx],
@@ -1511,11 +1525,14 @@ def minor_cycle_batch(
     )
 
     model_fdf_arr = deep.model_fdf_arr + initial.model_fdf_arr
-    rmsf_fwhm = float(np.squeeze(rm_synth_2d_arrays.fwhm_rmsf_arr))
+    # One RMSF width per spectrum, or one for all of them
+    fwhm_arr = np.broadcast_to(
+        np.real(np.ravel(rm_synth_2d_arrays.fwhm_rmsf_arr)), model_fdf_arr.shape[:1]
+    )
     clean_fdf_arr = np.stack(
         [
-            restore_model(model, rm_synth_2d_arrays.phi_arr_radm2, rmsf_fwhm)
-            for model in model_fdf_arr
+            restore_model(model, rm_synth_2d_arrays.phi_arr_radm2, float(fwhm))
+            for model, fwhm in zip(model_fdf_arr, fwhm_arr, strict=True)
         ]
     )
     return RMCleanResults(

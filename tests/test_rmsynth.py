@@ -881,19 +881,28 @@ def test_rmsynth_batch_names_its_spectra() -> None:
 
 
 @pytest.mark.parametrize(
-    ("with_stokes_i", "multiscale"), [(False, False), (True, False), (True, True)]
+    ("with_stokes_i", "multiscale", "do_fit_rmsf"),
+    [
+        (False, False, False),
+        (True, False, False),
+        (True, True, False),
+        (False, False, True),
+        (False, True, True),
+    ],
 )
 def test_rmclean_batch_rows_are_the_1d_results(
-    with_stokes_i: bool, multiscale: bool
+    with_stokes_i: bool, multiscale: bool, do_fit_rmsf: bool
 ) -> None:
     """Each row and array of the batch clean is what `run_rmclean_from_synth`
-    gives that spectrum's 1D synthesis, flagged one included."""
+    gives that spectrum's 1D synthesis, flagged one included, its fitted RMSF
+    width too."""
     data = noisy_batch()
     kwargs: dict[str, Any] = {
         "d_phi_radm2": 5.0,
         "phi_max_radm2": 1000.0,
         "lam_sq_0_m2": 0.1,
         "stokes_i_weight_alpha": -0.7,
+        "do_fit_rmsf": do_fit_rmsf,
     }
     stokes_i: dict[str, Any] = (
         {
@@ -969,3 +978,75 @@ def test_sigma_add_skips_channels_synthesis_drops() -> None:
 
     assert one(q_only).equals(one(both))
     assert batch(q_only).equals(batch(both))
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "model_error",
+        "supplied_model_error",
+        "q_u_errors",
+        "real_rmsf",
+        "real_rmsf_own_reference",
+    ],
+)
+def test_rmsynth_batch_rows_are_the_1d_results_with_the_noise_options(
+    case: str,
+) -> None:
+    """The model error, separate Q and U errors and the real RMSF fit reach the
+    batch as they do `run_rmsynth`."""
+    data = noisy_batch()
+    kwargs: dict[str, Any] = {
+        "d_phi_radm2": 5.0,
+        "phi_max_radm2": 1000.0,
+        "lam_sq_0_m2": 0.1,
+        "stokes_i_weight_alpha": -0.7,
+    }
+    per_spectrum: dict[str, Any] = {"complex_pol_error": data.complex_pol_error}
+    batch_only: dict[str, Any] = {}
+    if case == "model_error":
+        kwargs["model_error"] = "linear"
+        per_spectrum |= {
+            "stokes_i_arr": data.stokes_i_arr,
+            "stokes_i_error_arr": data.stokes_i_error_arr,
+        }
+    elif case == "supplied_model_error":
+        per_spectrum |= {
+            "stokes_i_model_arr": data.stokes_i_arr,
+            "stokes_i_model_error": 0.02 * data.stokes_i_arr,
+        }
+    elif case == "q_u_errors":
+        per_spectrum["complex_pol_error"] = data.complex_pol_error.real * (1 + 2j)
+    else:
+        # The flagged spectrum's own RMSF, and so its own fitted width
+        kwargs |= {"do_fit_rmsf": True, "do_fit_rmsf_real": True}
+        if case == "real_rmsf_own_reference":
+            del kwargs["lam_sq_0_m2"]
+            batch_only["lam_sq_0_m2"] = "per_pixel"
+    batch = run_rmsynth_batch(
+        data.freq_arr_hz,
+        data.complex_pol_arr,
+        **per_spectrum,
+        **kwargs,
+        **batch_only,
+    )
+    one_by_one = [
+        run_rmsynth(
+            data.freq_arr_hz,
+            data.complex_pol_arr[row],
+            **{name: arr[row] for name, arr in per_spectrum.items()},
+            **kwargs,
+        )
+        for row in range(4)
+    ]
+    assert_frames_close(
+        batch.fdf_parameters, pl.concat([r.fdf_parameters for r in one_by_one])
+    )
+    for name in batch.stokes_i_arrs._fields:
+        np.testing.assert_allclose(
+            getattr(batch.stokes_i_arrs, name),
+            np.stack([getattr(r.stokes_i_arrs, name) for r in one_by_one]),
+            rtol=1e-6,
+            atol=1e-12,
+            err_msg=name,
+        )

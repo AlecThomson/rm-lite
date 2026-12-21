@@ -296,7 +296,7 @@ def run_rmclean_from_synth_batch(
     freq_arr_hz = stokes_i_arrs.freq_arr_hz[0].astype(np.float64)
     phi_arr_radm2 = fdf_arrs.phi_arr_radm2[0].astype(np.float64)
     lam_sq_0_arr = synth_parameters["lam_sq_0_m2"].to_numpy().astype(np.float64)
-    fwhm_rmsf_radm2 = float(synth_parameters["fwhm_rmsf_radm2"][0])
+    fwhm_arr = synth_parameters["fwhm_rmsf_radm2"].to_numpy().astype(np.float64)
     freq_order = np.argsort(freq_arr_hz)
     stokes_i_reference_flux = interp_rows(
         lambda2_to_freq(lam_sq_0_arr),
@@ -327,7 +327,7 @@ def run_rmclean_from_synth_batch(
                 phi_arr_radm2=phi_arr_radm2,
                 rmsf_arr=rmsf_arr.T,
                 phi_double_arr_radm2=rmsf_arrs.phi2_arr_radm2[0].astype(np.float64),
-                fwhm_rmsf_arr=np.array(fwhm_rmsf_radm2),
+                fwhm_rmsf_arr=fwhm_arr,
                 fdf_mask_arr=None if mask_arr is None else mask_arr.T,
             ),
             RMCleanOptions(
@@ -350,7 +350,7 @@ def run_rmclean_from_synth_batch(
         get_fdf_parameters(
             fdf_arr=np.asarray(clean_fdf_arr).T,
             phi_arr_radm2=phi_arr_radm2,
-            fwhm_rmsf_radm2=fwhm_rmsf_radm2,
+            fwhm_rmsf_radm2=fwhm_arr,
             freq_arr_hz=freq_arr_hz,
             complex_pol_arr=stokes_i_arrs.complex_pol_arr,
             lambda_sq_arr_m2=stokes_i_arrs.lambda_sq_arr_m2[0].astype(np.float64),

@@ -1482,3 +1482,118 @@ def test_negative_stokes_i_is_blanked(chunked: Callable[..., da.Array]) -> None:
     assert np.isnan(ref_flux[0, 0])
     assert np.isfinite(ref_flux[1:]).all()
     assert_only_blanked(result, [(0, 0)])
+
+
+def noise_per_pixel(result: RMSynth3DResults) -> tuple[NDArray[Any], NDArray[Any]]:
+    """The 3D theoretical Q and U noise maps, computed."""
+    noise = result.theoretical_noise
+    return (
+        np.asarray(da.asarray(noise.fdf_q_noise).compute()),
+        np.asarray(da.asarray(noise.fdf_u_noise).compute()),
+    )
+
+
+def test_3d_matches_1d_with_q_u_errors_and_a_model_error(
+    chunked: Callable[..., da.Array],
+) -> None:
+    """Separate Q and U errors, and a supplied model with its error, give the
+    FDF and the Q and U noise the 1D tools give, pixel by pixel."""
+    cube = make_stokes_i_cube(alpha=-0.9, noise=1e-3)
+    ny, nx = cube.rm_map.shape
+    n_freq = cube.freq_arr_hz.size
+    error = np.full(n_freq, 2e-3 + 3e-3j)
+    model_error = np.full(n_freq, 4e-3)
+    result = rmsynth_3d(
+        chunked(cube.stokes_q),
+        chunked(cube.stokes_u),
+        cube.freq_arr_hz,
+        # The weight 1D takes from the error: the mean of Q and U, squared
+        weight_arr=np.full(n_freq, 1 / 2.5e-3**2),
+        complex_pol_error=error,
+        stokes_i_model=chunked(cube.stokes_i),
+        stokes_i_model_error=model_error,
+        d_phi_radm2=D_PHI_RADM2,
+        stokes_i_weighting=None,
+    )
+    fdf_cube = result.fdf_dirty_cube.compute()
+    q_noise, u_noise = noise_per_pixel(result)
+    assert result.stokes_i_model_error_cube is not None
+    np.testing.assert_allclose(
+        result.stokes_i_model_error_cube.compute()[:, 0, 0], model_error
+    )
+    for j in range(ny):
+        for i in range(nx):
+            ref = run_rmsynth(
+                freq_arr_hz=cube.freq_arr_hz,
+                complex_pol_arr=cube.stokes_q[:, j, i] + 1j * cube.stokes_u[:, j, i],
+                complex_pol_error=error,
+                stokes_i_model_arr=cube.stokes_i[:, j, i],
+                stokes_i_model_error=model_error,
+                d_phi_radm2=D_PHI_RADM2,
+                stokes_i_weighting=None,
+            )
+            np.testing.assert_allclose(
+                fdf_cube[:, j, i], ref.fdf_arrs.fdf_dirty_complex_arr, atol=1e-10
+            )
+            assert q_noise[j, i] == pytest.approx(ref.fdf_parameters["fdf_q_noise"][0])
+            assert u_noise[j, i] == pytest.approx(ref.fdf_parameters["fdf_u_noise"][0])
+
+
+def test_fitted_model_error_reaches_the_3d_noise_as_in_1d(
+    chunked: Callable[..., da.Array],
+) -> None:
+    cube = make_stokes_i_cube(ny=1, nx=2, alpha=-0.9, noise=2e-2)
+    n_freq = cube.freq_arr_hz.size
+    error = np.full(n_freq, 2e-2 + 2e-2j)
+    kwargs: dict[str, Any] = {
+        "d_phi_radm2": D_PHI_RADM2,
+        "stokes_i_weighting": None,
+        "fit_order": 1,
+        "model_error": "linear",
+    }
+    result = rmsynth_3d(
+        chunked(cube.stokes_q),
+        chunked(cube.stokes_u),
+        cube.freq_arr_hz,
+        weight_arr=np.full(n_freq, 1 / 2e-2**2),
+        stokes_i=chunked(cube.stokes_i),
+        stokes_i_error=np.full(n_freq, 2e-2),
+        stokes_i_snr_cut=None,
+        **kwargs,
+    )
+    q_noise, _ = noise_per_pixel(result)
+    for i in range(2):
+        ref = run_rmsynth(
+            freq_arr_hz=cube.freq_arr_hz,
+            complex_pol_arr=cube.stokes_q[:, 0, i] + 1j * cube.stokes_u[:, 0, i],
+            complex_pol_error=error,
+            stokes_i_arr=cube.stokes_i[:, 0, i],
+            stokes_i_error_arr=np.full(n_freq, 2e-2),
+            **kwargs,
+        )
+        assert q_noise[0, i] == pytest.approx(
+            ref.fdf_parameters["fdf_q_noise"][0], rel=1e-6
+        )
+
+
+def test_3d_fits_the_real_rmsf_as_1d(chunked: Callable[..., da.Array]) -> None:
+    cube = make_stokes_i_cube(ny=1, nx=1)
+    result = rmsynth_3d(
+        chunked(cube.stokes_q),
+        chunked(cube.stokes_u),
+        cube.freq_arr_hz,
+        d_phi_radm2=D_PHI_RADM2,
+        do_fit_rmsf=True,
+        do_fit_rmsf_real=True,
+    )
+    ref = run_rmsynth(
+        freq_arr_hz=cube.freq_arr_hz,
+        complex_pol_arr=cube.stokes_q[:, 0, 0] + 1j * cube.stokes_u[:, 0, 0],
+        complex_pol_error=np.ones(cube.freq_arr_hz.size, dtype=complex) * (1 + 1j),
+        d_phi_radm2=D_PHI_RADM2,
+        do_fit_rmsf=True,
+        do_fit_rmsf_real=True,
+    )
+    assert result.fwhm_rmsf_radm2 == pytest.approx(
+        float(ref.fdf_parameters["fwhm_rmsf_radm2"][0])
+    )

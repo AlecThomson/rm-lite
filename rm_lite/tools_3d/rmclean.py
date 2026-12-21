@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import operator
 from dataclasses import replace
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 import dask.array as da
 import numpy as np
@@ -118,7 +118,7 @@ def faraday_maps_on_block(
     *per_pixel_blocks: NDArray[np.floating],
     per_pixel_fields: tuple[str, ...],
     phi_arr_radm2: NDArray[np.floating],
-    fwhm_rmsf_radm2: float,
+    fwhm_rmsf_radm2: float | None,
     fdf_units: FDFUnits,
     lambda_sq_arr_m2: NDArray[np.floating] | None,
     fdf_noise: float | None,
@@ -130,6 +130,7 @@ def faraday_maps_on_block(
     `per_pixel_fields` names the trailing block arguments, each a map.
     """
     values: dict[str, Any] = {
+        "fwhm_rmsf_radm2": fwhm_rmsf_radm2,
         "fdf_noise": fdf_noise,
         "moment_threshold": moment_threshold,
         "lam_sq_0_m2": lam_sq_0_m2,
@@ -139,7 +140,7 @@ def faraday_maps_on_block(
     moments = calc_faraday_moments(
         clean_block,
         phi_arr_radm2=phi_arr_radm2,
-        fwhm_rmsf_radm2=fwhm_rmsf_radm2,
+        fwhm_rmsf_radm2=values["fwhm_rmsf_radm2"],
         fdf_units=fdf_units,
         fdf_error=values["fdf_noise"],
         threshold=values["moment_threshold"],
@@ -147,7 +148,7 @@ def faraday_maps_on_block(
     peaks = calc_faraday_peaks(
         clean_block,
         phi_arr_radm2=phi_arr_radm2,
-        fwhm_rmsf_radm2=fwhm_rmsf_radm2,
+        fwhm_rmsf_radm2=values["fwhm_rmsf_radm2"],
         fdf_error=values["fdf_noise"],
         lam_sq_0_m2=values["lam_sq_0_m2"],
         lambda_sq_arr_m2=lambda_sq_arr_m2,
@@ -165,7 +166,7 @@ def faraday_maps_on_block(
 def faraday_maps(
     clean: da.Array,
     phi_arr_radm2: NDArray[np.floating],
-    fwhm_rmsf_radm2: float,
+    fwhm_rmsf_radm2: float | NDArray[np.floating] | da.Array,
     fdf_units: FDFUnits,
     lam_sq_0_m2: float | NDArray[np.floating] | da.Array,
     lambda_sq_arr_m2: NDArray[np.floating] | None,
@@ -179,6 +180,7 @@ def faraday_maps(
     """
     names = FaradayMoments._fields + FaradayPeaks._fields
     scalars = {
+        "fwhm_rmsf_radm2": fwhm_rmsf_radm2,
         "fdf_noise": fdf_noise,
         "moment_threshold": moment_threshold,
         "lam_sq_0_m2": lam_sq_0_m2,
@@ -201,7 +203,6 @@ def faraday_maps(
         dtype=real_dtype(clean.dtype),
         per_pixel_fields=tuple(per_pixel),
         phi_arr_radm2=phi_arr_radm2,
-        fwhm_rmsf_radm2=fwhm_rmsf_radm2,
         fdf_units=fdf_units,
         lambda_sq_arr_m2=lambda_sq_arr_m2,
         **scalars,
@@ -214,7 +215,7 @@ def _rmclean_on_block(
     rmsf_block: NDArray[np.complexfloating],
     phi_arr_radm2: NDArray[np.floating],
     phi_double_arr_radm2: NDArray[np.floating],
-    fwhm_rmsf_radm2: float,
+    fwhm_rmsf_radm2: float | NDArray[np.floating],
     clean_options: RMCleanOptions,
     log_level: int,
     multiscale_options: MultiscaleOptions | None = None,
@@ -226,7 +227,8 @@ def _rmclean_on_block(
 
     `rmsf_block` is the block's RMSF cube or the shared 1D RMSF. The `*_block`
     arguments are this block of each option given as a per-pixel map, None
-    where `clean_options` holds a scalar.
+    where `clean_options` holds a scalar. `fwhm_rmsf_radm2` is one width or the
+    block's map of them.
     """
     clean_options = replace(
         clean_options,
@@ -250,7 +252,7 @@ def _rmclean_on_block(
                 phi_arr_radm2=phi_arr_radm2,
                 rmsf_arr=rmsf_block,
                 phi_double_arr_radm2=phi_double_arr_radm2,
-                fwhm_rmsf_arr=np.array(fwhm_rmsf_radm2),
+                fwhm_rmsf_arr=np.asarray(fwhm_rmsf_radm2),
             ),
             clean_options,
             multiscale_options=multiscale_options,
@@ -287,7 +289,7 @@ def _build_clean_output_arrays(
     rmsf_recipe: PerPixelRMSF | None,
     phi_arr_radm2: NDArray[np.floating],
     phi_double_arr_radm2: NDArray[np.floating],
-    fwhm_rmsf_radm2: float,
+    fwhm_rmsf_radm2: float | NDArray[np.floating] | da.Array,
     clean_options: RMCleanOptions,
     multiscale_options: MultiscaleOptions | None,
     log_level: int,
@@ -338,12 +340,22 @@ def _build_clean_output_arrays(
             ("fdf_noise", clean_options.fdf_noise),
         )
     )
+    # A per-pixel RMSF width is read by key the same way
+    fwhm_map = (
+        None
+        if np.ndim(fwhm_rmsf_radm2) == 0
+        else _align_option_map_to_fdf(
+            cast("NDArray[np.floating] | da.Array", fwhm_rmsf_radm2),
+            fdf_dirty_cube,
+            "fwhm_rmsf_radm2",
+        )
+    )
 
     for idx in np.ndindex(numblocks):
         clean_args = (
             phi_arr_radm2,
             phi_double_arr_radm2,
-            fwhm_rmsf_radm2,
+            fwhm_rmsf_radm2 if fwhm_map is None else (fwhm_map.name, *idx[1:]),
             clean_options,
             log_level,
             multiscale_options,
@@ -385,6 +397,8 @@ def _build_clean_output_arrays(
     elif rmsf_cube is not None:
         dependencies.append(rmsf_cube)
     dependencies.extend(array for array in option_maps if array is not None)
+    if fwhm_map is not None:
+        dependencies.append(fwhm_map)
     graph = HighLevelGraph.from_collections(
         block_name, layer, dependencies=dependencies
     )
@@ -428,7 +442,7 @@ def run_rmclean(
     rmsf: NDArray[np.complexfloating] | da.Array,
     phi_arr_radm2: NDArray[np.floating],
     phi_double_arr_radm2: NDArray[np.floating],
-    fwhm_rmsf_radm2: float,
+    fwhm_rmsf_radm2: float | NDArray[np.floating] | da.Array,
     mask: float | NDArray[np.floating] | da.Array,
     threshold: float | NDArray[np.floating] | da.Array,
     max_iter: int = 100_000,
@@ -459,7 +473,8 @@ def run_rmclean(
             (n_phi_double,), or a per-pixel cube chunked like `fdf_dirty_cube`.
         phi_arr_radm2 (NDArray[np.floating]): Faraday depths in rad/m^2.
         phi_double_arr_radm2 (NDArray[np.floating]): Faraday depths of the RMSF.
-        fwhm_rmsf_radm2 (float): RMSF FWHM, one for every pixel.
+        fwhm_rmsf_radm2 (float | NDArray[np.floating] | da.Array): RMSF FWHM, one
+            for every pixel or a (ny, nx) map (`RMSynth3DResults.fwhm_rmsf_map`).
         mask (float | NDArray[np.floating] | da.Array): Amplitude below which
             nothing is cleaned, scalar or map.
         threshold (float | NDArray[np.floating] | da.Array): Peak amplitude at
@@ -679,7 +694,9 @@ def run_rmclean_from_synth(
         per_pixel_rmsf=rm_synth_3d_results.per_pixel_rmsf,
         phi_arr_radm2=rm_synth_3d_results.phi_arr_radm2,
         phi_double_arr_radm2=rm_synth_3d_results.phi_double_arr_radm2,
-        fwhm_rmsf_radm2=rm_synth_3d_results.fwhm_rmsf_radm2,
+        fwhm_rmsf_radm2=rm_synth_3d_results.fwhm_rmsf_radm2
+        if rm_synth_3d_results.fwhm_rmsf_map is None
+        else rm_synth_3d_results.fwhm_rmsf_map,
         mask=mask,
         threshold=threshold,
         max_iter=max_iter,

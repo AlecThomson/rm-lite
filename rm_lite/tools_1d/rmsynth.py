@@ -577,6 +577,7 @@ def run_rmsynth_batch(
     stokes_i_arr: NDArray[np.floating] | None = None,
     stokes_i_error_arr: NDArray[np.floating] | None = None,
     stokes_i_model_arr: NDArray[np.floating] | None = None,
+    stokes_i_model_error: NDArray[np.floating] | None = None,
     spectrum_ids: Sequence[Any] | NDArray[Any] | None = None,
     phi_max_radm2: float | None = None,
     d_phi_radm2: float | None = None,
@@ -585,6 +586,7 @@ def run_rmsynth_batch(
     robust: float | None = None,
     lam_sq_0_m2: float | LamSq0Mode = "auto",
     do_fit_rmsf: bool = False,
+    do_fit_rmsf_real: bool = False,
     rmsf_fitting_size: float = 1.25,
     fit_function: Literal["log", "linear"] = "log",
     fit_order: int = 2,
@@ -603,7 +605,6 @@ def run_rmsynth_batch(
     Tables have a row per spectrum, keyed by `spectrum`; arrays a leading spectrum
     axis. The reference lambda^2 and weighting spectral index are shared, so the
     spectra share one RMSF, unless `lam_sq_0_m2="per_pixel"` or they are pinned.
-    TODO: a Stokes I model error, `do_fit_rmsf_real`, and separate Q and U noise.
 
     Args:
         freq_arr_hz (NDArray[np.floating]): Frequencies in Hz, (n_chan,).
@@ -616,11 +617,13 @@ def run_rmsynth_batch(
             errors, (n_spec, n_chan) or (n_chan,). Defaults to None.
         stokes_i_model_arr (NDArray[np.floating] | None, optional): Stokes I
             model, (n_spec, n_chan). Defaults to None.
+        stokes_i_model_error (NDArray[np.floating] | None, optional): Error on
+            `stokes_i_model_arr`, (n_spec, n_chan) or (n_chan,). Defaults to None.
         spectrum_ids (Sequence[Any] | NDArray[Any] | None, optional): Values for
             the `spectrum` column. Defaults to the position in the batch.
         phi_max_radm2, d_phi_radm2, n_samples, weight_type, robust, lam_sq_0_m2,
-            do_fit_rmsf, rmsf_fitting_size, fit_function, fit_order,
-            stokes_i_robust_loss, stokes_i_f_scale, stokes_i_weighting,
+            do_fit_rmsf, do_fit_rmsf_real, rmsf_fitting_size, fit_function,
+            fit_order, stokes_i_robust_loss, stokes_i_f_scale, stokes_i_weighting,
             stokes_i_weight_alpha, moment_threshold_snr, model_error,
             n_error_samples, compute_sigma_add: See `run_rmsynth`.
 
@@ -658,6 +661,10 @@ def run_rmsynth_batch(
         _as_cube(complex_pol_arr.imag),
         freq_arr_hz,
         weight_arr=weight_arr[0] if shared_error else _as_cube(weight_arr),
+        # The noise keeps Q and U apart, as 1D
+        complex_pol_error=complex_pol_error[0]
+        if bool((complex_pol_error == complex_pol_error[:1]).all())
+        else _as_cube(complex_pol_error),
         lam_sq_0_m2=lam_sq_0_m2,
         phi_max_radm2=phi_max_radm2,
         d_phi_radm2=d_phi_radm2,
@@ -671,6 +678,9 @@ def run_rmsynth_batch(
         stokes_i_model=None
         if stokes_i_model_arr is None
         else _as_cube(stokes_i_model_arr),
+        stokes_i_model_error=None
+        if stokes_i_model_arr is None or stokes_i_model_error is None
+        else _as_cube(np.broadcast_to(stokes_i_model_error, (n_spec, n_chan))),
         fit_order=fit_order,
         fit_function=fit_function,
         stokes_i_snr_cut=None,
@@ -683,11 +693,13 @@ def run_rmsynth_batch(
         # Each spectrum's own RMSF, as 1D, when they are flagged differently
         per_pixel_rmsf=bool((qu_flagged != qu_flagged[:1]).any()),
         do_fit_rmsf=do_fit_rmsf,
+        do_fit_rmsf_real=do_fit_rmsf_real,
         rmsf_fitting_size=rmsf_fitting_size,
     )
     (
         fdf_cube,
         rmsf_cube,
+        fwhm_map,
         lam_sq_0_map,
         noise,
         model_cube,
@@ -700,6 +712,7 @@ def run_rmsynth_batch(
     ) = dask.compute(
         synth.fdf_dirty_cube,
         synth.rmsf_cube,
+        synth.fwhm_rmsf_map,
         synth.lam_sq_0_map,
         synth.theoretical_noise,
         synth.stokes_i_model_cube,
@@ -722,6 +735,9 @@ def run_rmsynth_batch(
         *(_per_spectrum(field, n_spec) for field in noise)
     )
     lam_sq_0_arr = _per_spectrum(lam_sq_0_map, n_spec)
+    fwhm_arr = _per_spectrum(
+        synth.fwhm_rmsf_radm2 if fwhm_map is None else fwhm_map, n_spec
+    )
     ref_flux_arr = _per_spectrum(
         np.nan if ref_flux_map is None else ref_flux_map, n_spec
     )
@@ -753,7 +769,7 @@ def run_rmsynth_batch(
     fdf_parameters = get_fdf_parameters(
         fdf_arr=fdf_arr,
         phi_arr_radm2=synth.phi_arr_radm2,
-        fwhm_rmsf_radm2=synth.fwhm_rmsf_radm2,
+        fwhm_rmsf_radm2=fwhm_arr,
         freq_arr_hz=freq_arr_hz,
         complex_pol_arr=complex_pol_arr,
         lambda_sq_arr_m2=synth.lambda_sq_arr_m2,
