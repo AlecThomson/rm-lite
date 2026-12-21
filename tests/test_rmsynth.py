@@ -751,7 +751,7 @@ def noisy_batch(n_spec: int = 4) -> Batch:
     complex_pol += sigma * (
         rng.normal(size=stokes_i.shape) + 1j * rng.normal(size=stokes_i.shape)
     )
-    complex_pol[1, :20] = np.nan
+    complex_pol[1, :20] = np.nan + 1j * np.nan
     return Batch(
         freq_arr_hz=freq_arr_hz,
         complex_pol_arr=complex_pol,
