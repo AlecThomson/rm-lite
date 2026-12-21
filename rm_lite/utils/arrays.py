@@ -9,7 +9,6 @@ from typing import Any, TypeVar, cast
 import dask.array as da
 import numba
 import numpy as np
-import polars as pl
 from numpy.typing import NDArray
 
 from rm_lite.utils.logging import TqdmToLogger, logger
@@ -40,16 +39,16 @@ def real_dtype(dtype: np.typing.DTypeLike) -> np.dtype[np.floating]:
     return cast("np.dtype[np.floating]", np.empty(0, dtype=dtype).real.dtype)
 
 
-def column_array(series: pl.Series) -> NDArray[Any]:
-    """A table column as a numpy array, keeping the precision it was stored at.
+def at_precision(arr: NDArray[Any], dtype: np.typing.DTypeLike) -> NDArray[Any]:
+    """`arr` at the precision of `dtype`, complex staying complex and real real.
 
-    Complex columns are held as objects, one value per row, so their element
-    type is the one that matters; `to_numpy` on its own gives back objects.
+    Anything else (bool, int) is left as it is.
     """
-    values = series.to_numpy()
-    if values.dtype != object or values.size == 0:
-        return cast("NDArray[Any]", values)
-    return cast("NDArray[Any]", values.astype(np.asarray(values[0]).dtype))
+    if np.iscomplexobj(arr):
+        return arr.astype(complex_dtype(real_dtype(dtype)), copy=False)
+    if arr.dtype.kind == "f":
+        return arr.astype(real_dtype(dtype), copy=False)
+    return arr
 
 
 def broadcast_over_channels(

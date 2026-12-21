@@ -324,7 +324,7 @@ def test_1d_matches_3d_under_variance_weighting(mode: StokesIWeighting) -> None:
             stokes_i_weighting=mode,
             stokes_i_weight_alpha=-1.5,
         )
-        ref_fdf = ref.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
+        ref_fdf = ref.fdf_arrs.fdf_dirty_complex_arr
         np.testing.assert_allclose(fdf_cube[:, 0, i], ref_fdf, rtol=1e-6, atol=1e-10)
 
 

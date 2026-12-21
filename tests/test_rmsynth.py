@@ -13,7 +13,6 @@ from numpy.typing import NDArray
 from rm_lite.tools_1d.rmclean import run_rmclean_from_synth
 from rm_lite.tools_1d.rmsynth import RMSynth1DResults, run_rmsynth
 from rm_lite.utils import clean as clean_mod
-from rm_lite.utils.arrays import column_array
 from rm_lite.utils.fitting import power_law
 from rm_lite.utils.logging import logger
 from rm_lite.utils.synthesis import (
@@ -125,7 +124,8 @@ def test_rmsynth_nufft(racs_data: MockData, racs_model: MockModel):
 def test_run_rmsynth_follows_the_input_precision(
     racs_data: MockData, racs_model: MockModel, in_dtype, pol_dtype, float_type
 ):
-    """Single-precision input gives single-precision tables, and the same RM."""
+    """Single-precision input gives single-precision tables and arrays, and the
+    same RM."""
     complex_data = (racs_data.stokes_q + 1j * racs_data.stokes_u).astype(pol_dtype)
     complex_error = np.full(racs_data.stokes_q.shape, 1e-3 + 1e-3j, dtype=pol_dtype)
 
@@ -140,15 +140,22 @@ def test_run_rmsynth_follows_the_input_precision(
 
     frames = (
         synth.fdf_parameters,
-        synth.fdf_arrs,
-        synth.stokes_i_arrs,
         synth.stokes_i_terms,
-        clean.fdf_arrs,
+        clean.fdf_parameters,
         clean.clean_parameters,
     )
     for frame in frames:
         floats = {dtype for dtype in frame.schema.values() if dtype.is_float()}
         assert floats <= {float_type}, frame.schema
+    expected = {np.dtype(in_dtype), np.dtype(pol_dtype), np.dtype(bool)}
+    for arrays in (
+        synth.fdf_arrs,
+        synth.rmsf_arrs,
+        synth.stokes_i_arrs,
+        clean.fdf_arrs,
+    ):
+        for name, arr in arrays._asdict().items():
+            assert arr.dtype in expected, (name, arr.dtype)
 
     assert np.isclose(synth.fdf_parameters["peak_rm_fit"][0], racs_model.rm, atol=1)
     assert np.isclose(clean.fdf_parameters["peak_rm_fit"][0], racs_model.rm, atol=1)
@@ -259,8 +266,8 @@ def test_peak_finders_agree(racs_data: MockData, racs_model: MockModel):
         complex_pol_error=complex_error,
     )
     params = results.fdf_parameters
-    fdf_arr = results.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
-    phi_arr_radm2 = results.fdf_arrs["phi_arr_radm2"].to_numpy()
+    fdf_arr = results.fdf_arrs.fdf_dirty_complex_arr
+    phi_arr_radm2 = results.fdf_arrs.phi_arr_radm2.astype(np.float64)
 
     peaks = calc_faraday_peaks(
         fdf_arr,
@@ -454,7 +461,7 @@ def test_stokes_i_terms_describe_the_fitted_model():
         freq_arr_hz / term_ref_freq, *terms["term_value"].to_numpy()
     )
     np.testing.assert_allclose(
-        rebuilt, results.stokes_i_arrs["stokes_i_model_arr"].to_numpy(), rtol=1e-12
+        rebuilt, results.stokes_i_arrs.stokes_i_model_arr, rtol=1e-12
     )
 
 
@@ -588,21 +595,18 @@ def test_run_rmsynth_is_deterministic():
     first = noisy_stokes_i_spectrum()
     second = noisy_stokes_i_spectrum()
     assert first.fdf_parameters.equals(second.fdf_parameters)
-    for column in first.stokes_i_arrs.columns:
-        np.testing.assert_array_equal(
-            column_array(first.stokes_i_arrs[column]),
-            column_array(second.stokes_i_arrs[column]),
-        )
+    for name, arr in first.stokes_i_arrs._asdict().items():
+        np.testing.assert_array_equal(arr, getattr(second.stokes_i_arrs, name))
 
 
 def test_without_model_error_the_errors_are_the_data_errors():
     """No model error: Q/U errors are the data errors over the model, and the
     reported model error is NaN."""
     arrs = noisy_stokes_i_spectrum().stokes_i_arrs
-    assert np.isnan(arrs["stokes_i_model_error"].to_numpy()).all()
-    model = arrs["stokes_i_model_arr"].to_numpy()
+    assert np.isnan(arrs.stokes_i_model_error).all()
+    model = arrs.stokes_i_model_arr
     np.testing.assert_allclose(
-        column_array(arrs["complex_pol_error"]), (0.02 + 0.02j) / model, rtol=1e-12
+        arrs.complex_pol_error, (0.02 + 0.02j) / model, rtol=1e-12
     )
 
 
@@ -615,21 +619,18 @@ def test_model_error_methods_agree():
         model_error="monte_carlo", n_error_samples=4000
     ).stokes_i_arrs
 
-    linear_error = linear["stokes_i_model_error"].to_numpy()
+    linear_error = linear.stokes_i_model_error
     assert np.isfinite(linear_error).all()
     assert (linear_error > 0).all()
-    np.testing.assert_allclose(
-        monte_carlo["stokes_i_model_error"].to_numpy(), linear_error, rtol=0.1
-    )
+    np.testing.assert_allclose(monte_carlo.stokes_i_model_error, linear_error, rtol=0.1)
     # The model itself is the best fit whichever error is asked for.
     np.testing.assert_array_equal(
-        linear["stokes_i_model_arr"].to_numpy(),
-        without["stokes_i_model_arr"].to_numpy(),
+        linear.stokes_i_model_arr,
+        without.stokes_i_model_arr,
     )
     for arrs in (linear, monte_carlo):
         assert (
-            np.abs(column_array(arrs["complex_pol_error"]).real)
-            > np.abs(column_array(without["complex_pol_error"]).real)
+            np.abs(arrs.complex_pol_error.real) > np.abs(without.complex_pol_error.real)
         ).all()
 
 
@@ -646,3 +647,17 @@ def test_sigma_add_can_be_skipped():
     )
     clean = run_rmclean_from_synth(skipped)
     assert np.isnan(clean.fdf_parameters.select(columns).to_numpy()).all()
+
+
+def test_without_stokes_i_the_model_arrays_are_nan(racs_data: MockData):
+    """No Stokes I, so no model: its arrays are NaN, the rest are numbers."""
+    synth = run_rmsynth(
+        freq_arr_hz=racs_data.freqs,
+        complex_pol_arr=racs_data.stokes_q + 1j * racs_data.stokes_u,
+        complex_pol_error=np.full(racs_data.freqs.size, 1e-3 + 1e-3j),
+    )
+    arrs = synth.stokes_i_arrs
+    assert np.isnan(arrs.stokes_i_model_arr).all()
+    assert np.isnan(arrs.stokes_i_model_error).all()
+    assert arrs.stokes_i_model_arr.shape == arrs.freq_arr_hz.shape
+    assert np.isfinite(arrs.complex_pol_arr).all()

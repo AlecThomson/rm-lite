@@ -9,7 +9,7 @@ import polars as pl
 from numpy.typing import NDArray
 
 from rm_lite.tools_1d.rmsynth import RMSynth1DResults
-from rm_lite.utils.arrays import column_array
+from rm_lite.utils.arrays import at_precision
 from rm_lite.utils.clean import (
     MultiscaleOptions,
     RMCleanOptions,
@@ -25,16 +25,6 @@ from rm_lite.utils.synthesis import (
     sigma_add_schema,
 )
 
-rmclean_arrs_schema = pl.Schema(
-    {
-        "phi_arr_radm2": pl.Float64,
-        "fdf_dirty_complex_arr": pl.Object,
-        "fdf_clean_complex_arr": pl.Object,
-        "fdf_model_complex_arr": pl.Object,
-        "fdf_residual_complex_arr": pl.Object,
-    }
-)
-
 rmclean_scalar_schema = pl.Schema(
     {
         "mask": pl.Float64,
@@ -45,15 +35,30 @@ rmclean_scalar_schema = pl.Schema(
 )
 
 
+class RMCleanArrays(NamedTuple):
+    """The FDFs before and after RM-CLEAN"""
+
+    phi_arr_radm2: NDArray[np.floating]
+    """Faraday depths"""
+    fdf_dirty_complex_arr: NDArray[np.complexfloating]
+    """Dirty FDF"""
+    fdf_clean_complex_arr: NDArray[np.complexfloating]
+    """Clean FDF: the model restored with the clean beam, plus the residual"""
+    fdf_model_complex_arr: NDArray[np.complexfloating]
+    """Clean components"""
+    fdf_residual_complex_arr: NDArray[np.complexfloating]
+    """Residual FDF"""
+
+
 class RMClean1DResults(NamedTuple):
-    """Resulting arrays from RM-synthesis"""
+    """Results of RM-CLEAN: tables of scalars, numpy arrays"""
 
     fdf_parameters: pl.DataFrame
-    """ FDF parameters """
-    fdf_arrs: pl.DataFrame
-    """ RMClean arrays """
+    """FDF parameters of the clean FDF, one row"""
+    fdf_arrs: RMCleanArrays
+    """FDFs"""
     clean_parameters: pl.DataFrame
-    """ RMClean parameters """
+    """RM-CLEAN mask, threshold and iterations, one row"""
 
 
 def run_rmclean_from_synth(
@@ -99,10 +104,10 @@ def run_rmclean_from_synth(
     Returns:
         RMClean1DResults: RM-CLEAN results: `fdf_parameters`, `fdf_arrs`, `clean_parameters`.
     """
-    rmsyth_arrs_df = rm_synth_1d_results.fdf_arrs
-    rmsf_arrs_df = rm_synth_1d_results.rmsf_arrs
+    fdf_arrs = rm_synth_1d_results.fdf_arrs
+    rmsf_arrs = rm_synth_1d_results.rmsf_arrs
     fdf_parameters = rm_synth_1d_results.fdf_parameters
-    stokes_i_arrs_df = rm_synth_1d_results.stokes_i_arrs
+    stokes_i_arrs = rm_synth_1d_results.stokes_i_arrs
 
     theoretical_noise = TheoreticalNoise(
         fdf_error_noise=float(fdf_parameters["fdf_error_noise"].to_numpy().squeeze()),
@@ -119,18 +124,20 @@ def run_rmclean_from_synth(
         f"Auto mask: {mask:0.2f}, Auto threshold: {threshold:0.2f}, Max iterations: {max_iter}, Gain: {gain}"
     )
 
-    freq_arr_hz = column_array(stokes_i_arrs_df["freq_arr_hz"])
+    # The axes in double precision whatever the data's, as the functions below take them
+    freq_arr_hz = stokes_i_arrs.freq_arr_hz.astype(np.float64)
+    phi_arr_radm2 = fdf_arrs.phi_arr_radm2.astype(np.float64)
     # np.interp needs ascending frequency, and the band may be stored descending
     freq_order = np.argsort(freq_arr_hz)
     stokes_i_reference_flux = float(
         np.interp(
             lambda2_to_freq(float(fdf_parameters["lam_sq_0_m2"].to_numpy()[0])),
             freq_arr_hz[freq_order],
-            column_array(stokes_i_arrs_df["stokes_i_model_arr"])[freq_order],
+            stokes_i_arrs.stokes_i_model_arr[freq_order],
         )
     )
 
-    fdf_dirty_arr = column_array(rmsyth_arrs_df["fdf_dirty_complex_arr"])
+    fdf_dirty_arr = fdf_arrs.fdf_dirty_complex_arr
 
     multiscale_options = (
         MultiscaleOptions(
@@ -148,10 +155,10 @@ def run_rmclean_from_synth(
     rm_clean_results = rmclean(
         RMSynthArrays(
             dirty_fdf_arr=fdf_dirty_arr,
-            phi_arr_radm2=column_array(rmsyth_arrs_df["phi_arr_radm2"]),
-            rmsf_arr=column_array(rmsf_arrs_df["rmsf_complex_arr"]),
-            phi_double_arr_radm2=column_array(rmsf_arrs_df["phi2_arr_radm2"]),
-            fwhm_rmsf_arr=column_array(fdf_parameters["fwhm_rmsf_radm2"]),
+            phi_arr_radm2=phi_arr_radm2,
+            rmsf_arr=rmsf_arrs.rmsf_complex_arr,
+            phi_double_arr_radm2=rmsf_arrs.phi2_arr_radm2.astype(np.float64),
+            fwhm_rmsf_arr=fdf_parameters["fwhm_rmsf_radm2"].to_numpy(),
             fdf_mask_arr=mask_arr,
         ),
         RMCleanOptions(
@@ -177,13 +184,11 @@ def run_rmclean_from_synth(
 
     fdf_parameters = get_fdf_parameters(
         fdf_arr=rm_clean_results.clean_fdf_arr,
-        phi_arr_radm2=column_array(rmsyth_arrs_df["phi_arr_radm2"]),
-        fwhm_rmsf_radm2=float(
-            column_array(fdf_parameters["fwhm_rmsf_radm2"]).squeeze()
-        ),
+        phi_arr_radm2=phi_arr_radm2,
+        fwhm_rmsf_radm2=float(fdf_parameters["fwhm_rmsf_radm2"].to_numpy().squeeze()),
         freq_arr_hz=freq_arr_hz,
-        complex_pol_arr=column_array(stokes_i_arrs_df["complex_pol_arr"]),
-        lambda_sq_arr_m2=column_array(stokes_i_arrs_df["lambda_sq_arr_m2"]),
+        complex_pol_arr=stokes_i_arrs.complex_pol_arr,
+        lambda_sq_arr_m2=stokes_i_arrs.lambda_sq_arr_m2.astype(np.float64),
         lam_sq_0_m2=float(fdf_parameters["lam_sq_0_m2"].to_numpy().squeeze()),
         stokes_i_reference_flux=stokes_i_reference_flux,
         theoretical_noise=theoretical_noise,
@@ -195,18 +200,13 @@ def run_rmclean_from_synth(
         # sigma_add depends only on the Q/U data, which RM-CLEAN does not change
     ).hstack(rm_synth_1d_results.fdf_parameters.select(sigma_add_schema.names()))
 
-    rmclean_arrs = frame_with_schema(
-        rmclean_arrs_schema,
-        clean_fdf_arr.dtype,
-        {
-            "phi_arr_radm2": column_array(rmsyth_arrs_df["phi_arr_radm2"]),
-            "fdf_dirty_complex_arr": column_array(
-                rmsyth_arrs_df["fdf_dirty_complex_arr"]
-            ),
-            "fdf_clean_complex_arr": clean_fdf_arr,
-            "fdf_model_complex_arr": model_fdf_arr,
-            "fdf_residual_complex_arr": resid_fdf_arr,
-        },
+    dtype = fdf_dirty_arr.dtype
+    rmclean_arrs = RMCleanArrays(
+        phi_arr_radm2=fdf_arrs.phi_arr_radm2,
+        fdf_dirty_complex_arr=fdf_dirty_arr,
+        fdf_clean_complex_arr=at_precision(np.asarray(clean_fdf_arr), dtype),
+        fdf_model_complex_arr=at_precision(np.asarray(model_fdf_arr), dtype),
+        fdf_residual_complex_arr=at_precision(np.asarray(resid_fdf_arr), dtype),
     )
 
     clean_parameters = frame_with_schema(
