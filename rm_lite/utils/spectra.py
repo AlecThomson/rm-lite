@@ -50,7 +50,7 @@ def _rotation(
     psi0_deg: float | NDArray[np.float64],
     rm_radm2: float | NDArray[np.float64],
 ) -> NDArray[np.complexfloating]:
-    """Faraday rotation phase e^{2i(psi0 + RM lambda^2)}, broadcast."""
+    """Faraday rotation phase e^{2i(psi0 + RM lambda^2)}."""
     return cast(
         NDArray[np.complexfloating],
         np.exp(2j * (np.deg2rad(psi0_deg) + rm_radm2 * lambda_sq_arr_m2)).astype(
@@ -66,9 +66,6 @@ def faraday_simple_spectrum(
     rm_radm2: float | NDArray[np.float64],
 ) -> NDArray[np.complexfloating]:
     """Faraday-thin channel Q + iU: a single RM, flat polarised fraction.
-
-    The parameters broadcast against `lambda_sq_arr_m2`, so arrays of them with
-    a trailing length-1 axis give one spectrum each.
 
     Args:
         lambda_sq_arr_m2 (NDArray[np.float64]): Channel lambda^2 in m^2.

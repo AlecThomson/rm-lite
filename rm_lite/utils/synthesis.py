@@ -1333,34 +1333,31 @@ class RMSynthParams(NamedTuple):
 
 
 class SigmaAdd(NamedTuple):
-    """Posterior of the excess scatter sigma_add: one per spectrum, so the
-    summaries are shaped as the leading axes of the data and the curves add an
-    axis of `n_samples`."""
+    """Sigma_add complexity metrics"""
 
     sigma_add: NDArray[np.float64]
-    """Posterior median"""
+    """Sigma_add median value"""
     sigma_add_plus: NDArray[np.float64]
-    """84.27th percentile"""
+    """Sigma_add 84.27th percentile"""
     sigma_add_minus: NDArray[np.float64]
-    """15.72nd percentile"""
+    """Sigma_add 15.72nd percentile"""
     sigma_add_arr: NDArray[np.float64]
-    """Grid of sigma_add the posterior is evaluated on"""
+    """Array of additional noise values"""
     pdf: NDArray[np.float64]
-    """Posterior density on `sigma_add_arr`"""
+    """PDF array of the additional noise term"""
     cdf: NDArray[np.float64]
-    """Cumulative posterior on `sigma_add_arr`"""
+    """CDF array of the additional noise term"""
 
 
 class StokesSigmaAdd(NamedTuple):
-    """sigma_add from q, from u, and from both"""
+    """Stokes Sigma_add complexity metrics"""
 
     sigma_add_q: SigmaAdd
-    """From the Stokes q residuals alone"""
+    """Sigma_add for Stokes Q"""
     sigma_add_u: SigmaAdd
-    """From the Stokes u residuals alone"""
+    """Sigma_add for Stokes U"""
     sigma_add_p: SigmaAdd
-    """From the q and u residuals in one likelihood, sigma_add,c of Van Eck et
-    al. 2026"""
+    """Sigma_add for Q and U in one likelihood (sigma_add,c of Van Eck et al. 2026)"""
 
 
 class RMSFParams(NamedTuple):
@@ -2596,10 +2593,17 @@ def get_fdf_parameters(
 def cdf_percentile(
     values: NDArray[np.float64], cdf: NDArray[np.float64], q: float = 50.0
 ) -> NDArray[np.float64]:
-    """Value at percentile `q` of a CDF sampled at `values`, along the last axis.
+    """Return the value at a given percentile of a cumulative distribution function
 
-    `np.interp(q / 100, cdf, values)` for each spectrum at once, held at the
-    ends as `np.interp` is.
+    `np.interp` along the last axis, for each spectrum at once.
+
+    Args:
+        values (NDArray[np.float64]): Array of values
+        cdf (NDArray[np.float64]): Cumulative distribution function
+        q (float, optional): Percentile. Defaults to 50.0.
+
+    Returns:
+        NDArray[np.float64]: Interpolated value at the given percentile
     """
     target = q / 100.0
     upper = np.clip(np.sum(cdf < target, axis=-1, keepdims=True), 1, cdf.shape[-1] - 1)
