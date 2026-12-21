@@ -11,6 +11,7 @@ import polars as pl
 from numpy.typing import NDArray
 from scipy import interpolate
 
+from rm_lite.utils.arrays import at_precision
 from rm_lite.utils.fitting import (
     FitResult,
     ModelErrorType,
@@ -44,44 +45,58 @@ from rm_lite.utils.synthesis import (
 )
 
 
+class FDFArrays(NamedTuple):
+    """The dirty FDF"""
+
+    phi_arr_radm2: NDArray[np.floating]
+    """Faraday depths"""
+    fdf_dirty_complex_arr: NDArray[np.complexfloating]
+    """Dirty FDF, in flux units when Stokes I was used"""
+
+
+class RMSFArrays(NamedTuple):
+    """The RMSF"""
+
+    phi2_arr_radm2: NDArray[np.floating]
+    """Faraday depths, twice the FDF's range"""
+    rmsf_complex_arr: NDArray[np.complexfloating]
+    """RMSF"""
+
+
+class StokesIArrays(NamedTuple):
+    """The spectra RM-synthesis was run on, per channel"""
+
+    freq_arr_hz: NDArray[np.floating]
+    """Frequencies"""
+    lambda_sq_arr_m2: NDArray[np.floating]
+    """lambda^2"""
+    stokes_i_model_arr: NDArray[np.floating]
+    """Stokes I model Q/U were divided by; NaN without Stokes I"""
+    stokes_i_model_error: NDArray[np.floating]
+    """Stokes I model error; NaN where not computed"""
+    flag_arr: NDArray[np.bool_]
+    """True for channels used"""
+    complex_pol_arr: NDArray[np.complexfloating]
+    """Q + iU, fractional when Stokes I was used"""
+    complex_pol_error: NDArray[np.complexfloating]
+    """Errors on Q + iU"""
+
+
 class RMSynth1DResults(NamedTuple):
-    """Resulting arrays from RM-synthesis"""
+    """Results of RM-synthesis: tables of scalars, numpy arrays"""
 
     fdf_parameters: pl.DataFrame
-    """ FDF parameters """
-    fdf_arrs: pl.DataFrame
-    """ RMSynth arrays """
-    rmsf_arrs: pl.DataFrame
-    """ RMSF arrays """
-    stokes_i_arrs: pl.DataFrame
-    """ Stokes I arrays """
+    """FDF parameters, one row"""
+    fdf_arrs: FDFArrays
+    """Dirty FDF"""
+    rmsf_arrs: RMSFArrays
+    """RMSF"""
+    stokes_i_arrs: StokesIArrays
+    """Spectra per channel"""
     stokes_i_terms: pl.DataFrame
-    """ Fitted Stokes I model terms, one row per term """
+    """Fitted Stokes I model terms, one row per term"""
 
 
-rmsyth_arrs_schema = pl.Schema(
-    {
-        "phi_arr_radm2": pl.Float64,
-        "fdf_dirty_complex_arr": pl.Object,
-    }
-)
-rmsf_arrs_schema = pl.Schema(
-    {
-        "phi2_arr_radm2": pl.Float64,
-        "rmsf_complex_arr": pl.Object,
-    }
-)
-stokes_i_arrs_schema = pl.Schema(
-    {
-        "freq_arr_hz": pl.Float64,
-        "lambda_sq_arr_m2": pl.Float64,
-        "stokes_i_model_arr": pl.Float64,
-        "stokes_i_model_error": pl.Float64,
-        "flag_arr": pl.Boolean,
-        "complex_pol_arr": pl.Object,
-        "complex_pol_error": pl.Object,
-    }
-)
 stokes_i_terms_schema = pl.Schema(
     {
         "term_name": pl.String,
@@ -226,10 +241,10 @@ def run_rmsynth(
 
     Returns:
         RMSynth1DResults:
-            fdf_parameters (pl.DataFrame): FDF parameters
-            fdf_arrs (pl.DataFrame): RMSynth arrays
-            rmsf_arrs (pl.DataFrame): RMSF arrays
-            stokes_i_arrs (pl.DataFrame): Stokes I arrays
+            fdf_parameters (pl.DataFrame): FDF parameters, one row
+            fdf_arrs (FDFArrays): Faraday depths and the dirty FDF
+            rmsf_arrs (RMSFArrays): Faraday depths and the RMSF
+            stokes_i_arrs (StokesIArrays): The spectra per channel
             stokes_i_terms (pl.DataFrame): Fitted Stokes I model terms, empty when
                 a model was supplied rather than fitted
     """
@@ -305,12 +320,7 @@ def _run_rmsynth(
         compute_sigma_add (bool, optional): Measure sigma_add, else NaN. Defaults to True.
 
     Returns:
-        RMSynth1DResults:
-            fdf_parameters (pl.DataFrame): FDF parameters
-            fdf_arrs (pl.DataFrame): RMSynth arrays
-            rmsf_arrs (pl.DataFrame): RMSF arrays
-            stokes_i_arrs (pl.DataFrame): Stokes I arrays
-            stokes_i_terms (pl.DataFrame): Fitted Stokes I model terms
+        RMSynth1DResults: See `run_rmsynth`.
     """
 
     weighting = (
@@ -468,40 +478,35 @@ def _run_rmsynth(
             sigma_add_schema, stokes_data.complex_pol_arr.dtype, sigma_add_columns
         )
     )
-    rmsyth_arrs = frame_with_schema(
-        rmsyth_arrs_schema,
-        fdf_dirty_arr.dtype,
-        {
-            "phi_arr_radm2": rmsynth_params.phi_arr_radm2,
-            "fdf_dirty_complex_arr": fdf_dirty_arr,
-        },
+    dtype = stokes_data.complex_pol_arr.dtype
+    no_model = np.full(stokes_data.freq_arr_hz.shape, np.nan)
+    model_arr = stokes_data.stokes_i_model_arr
+    model_error = stokes_data.stokes_i_model_error
+    fdf_arrs = FDFArrays(
+        phi_arr_radm2=at_precision(rmsynth_params.phi_arr_radm2, dtype),
+        fdf_dirty_complex_arr=at_precision(fdf_dirty_arr, dtype),
     )
-
-    rmsf_arrs = frame_with_schema(
-        rmsf_arrs_schema,
-        np.asarray(rmsf_result.rmsf_cube).dtype,
-        {
-            "phi2_arr_radm2": rmsf_result.phi_double_arr_radm2,
-            "rmsf_complex_arr": rmsf_result.rmsf_cube,
-        },
+    rmsf_arrs = RMSFArrays(
+        phi2_arr_radm2=at_precision(rmsf_result.phi_double_arr_radm2, dtype),
+        rmsf_complex_arr=at_precision(np.asarray(rmsf_result.rmsf_cube), dtype),
     )
-    stokes_i_arrs = frame_with_schema(
-        stokes_i_arrs_schema,
-        stokes_data.complex_pol_arr.dtype,
-        {
-            "freq_arr_hz": stokes_data.freq_arr_hz,
-            "lambda_sq_arr_m2": rmsynth_params.lambda_sq_arr_m2,
-            "stokes_i_model_arr": stokes_data.stokes_i_model_arr,
-            "stokes_i_model_error": stokes_data.stokes_i_model_error,
-            "flag_arr": no_nan_idx,
-            "complex_pol_arr": stokes_data.complex_pol_arr,
-            "complex_pol_error": stokes_data.complex_pol_error,
-        },
+    stokes_i_arrs = StokesIArrays(
+        freq_arr_hz=at_precision(stokes_data.freq_arr_hz, dtype),
+        lambda_sq_arr_m2=at_precision(rmsynth_params.lambda_sq_arr_m2, dtype),
+        stokes_i_model_arr=at_precision(
+            no_model if model_arr is None else np.asarray(model_arr), dtype
+        ),
+        stokes_i_model_error=at_precision(
+            no_model if model_error is None else np.asarray(model_error), dtype
+        ),
+        flag_arr=no_nan_idx,
+        complex_pol_arr=at_precision(stokes_data.complex_pol_arr, dtype),
+        complex_pol_error=at_precision(stokes_data.complex_pol_error, dtype),
     )
 
     return RMSynth1DResults(
         fdf_parameters,
-        rmsyth_arrs,
+        fdf_arrs,
         rmsf_arrs,
         stokes_i_arrs,
         _stokes_i_terms(

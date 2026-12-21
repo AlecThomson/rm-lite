@@ -131,7 +131,7 @@ def test_rmsynth_3d_matches_1d_per_pixel(
                 d_phi_radm2=D_PHI_RADM2,
                 weight_type="uniform",
             )
-            ref_fdf = ref.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
+            ref_fdf = ref.fdf_arrs.fdf_dirty_complex_arr
             np.testing.assert_allclose(fdf_cube[:, j, i], ref_fdf, atol=1e-8)
 
 

@@ -132,7 +132,7 @@ def test_stokes_i_model_path_matches_1d_per_pixel(chunked: Callable[..., da.Arra
                 d_phi_radm2=D_PHI_RADM2,
                 weight_type="uniform",
             )
-            ref_fdf = ref.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
+            ref_fdf = ref.fdf_arrs.fdf_dirty_complex_arr
             np.testing.assert_allclose(fdf_cube[:, j, i], ref_fdf, atol=1e-8)
 
 

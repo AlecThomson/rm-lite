@@ -110,11 +110,11 @@ def test_multiscale_oversized_scales_do_not_diverge() -> None:
         + 1j * rng.normal(0, 0.02, freq_hz.size)
     ).astype(np.complex128)
     synth = run_synth(noisy, freq_hz)
-    phi = synth.fdf_arrs["phi_arr_radm2"].to_numpy().astype(float)
+    phi = synth.fdf_arrs.phi_arr_radm2
     fwhm = float(synth.fdf_parameters["fwhm_rmsf_radm2"][0])
-    phi2 = synth.rmsf_arrs["phi2_arr_radm2"].to_numpy().astype(float)
-    dirty = synth.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
-    rmsf = synth.rmsf_arrs["rmsf_complex_arr"].to_numpy().astype(complex)
+    phi2 = synth.rmsf_arrs.phi2_arr_radm2
+    dirty = synth.fdf_arrs.fdf_dirty_complex_arr
+    rmsf = synth.rmsf_arrs.rmsf_complex_arr
     noise = float(synth.fdf_parameters["fdf_error_noise"][0])
 
     window = float(phi.max() - phi.min())
@@ -156,11 +156,11 @@ def test_multiscale_stall_terminates() -> None:
         + 1j * rng.normal(0, 0.02, freq_hz.size)
     ).astype(np.complex128)
     synth = run_synth(noisy, freq_hz)
-    phi = synth.fdf_arrs["phi_arr_radm2"].to_numpy().astype(float)
+    phi = synth.fdf_arrs.phi_arr_radm2
     fwhm = float(synth.fdf_parameters["fwhm_rmsf_radm2"][0])
-    phi2 = synth.rmsf_arrs["phi2_arr_radm2"].to_numpy().astype(float)
-    dirty = synth.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
-    rmsf = synth.rmsf_arrs["rmsf_complex_arr"].to_numpy().astype(complex)
+    phi2 = synth.rmsf_arrs.phi2_arr_radm2
+    dirty = synth.fdf_arrs.fdf_dirty_complex_arr
+    rmsf = synth.rmsf_arrs.rmsf_complex_arr
     noise = float(synth.fdf_parameters["fdf_error_noise"][0])
 
     max_iter = 300
@@ -276,10 +276,10 @@ def test_multiscale_recovers_thick_flux() -> None:
     params = synth.fdf_parameters
     noise = float(params["fdf_error_noise"][0])
     fwhm = float(params["fwhm_rmsf_radm2"][0])
-    phi = synth.fdf_arrs["phi_arr_radm2"].to_numpy().astype(float)
-    phi2 = synth.rmsf_arrs["phi2_arr_radm2"].to_numpy().astype(float)
-    dirty = synth.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
-    rmsf = synth.rmsf_arrs["rmsf_complex_arr"].to_numpy().astype(complex)
+    phi = synth.fdf_arrs.phi_arr_radm2
+    phi2 = synth.rmsf_arrs.phi2_arr_radm2
+    dirty = synth.fdf_arrs.fdf_dirty_complex_arr
+    rmsf = synth.rmsf_arrs.rmsf_complex_arr
 
     with quiet_logs(logging.ERROR):
         result = rmclean(
@@ -315,7 +315,7 @@ def test_multiscale_thin_matches_single_scale() -> None:
         + 1j * rng.normal(0, 0.02, freq_hz.size)
     ).astype(np.complex128)
     synth = run_synth(noisy, freq_hz)
-    phi = synth.fdf_arrs["phi_arr_radm2"].to_numpy().astype(float)
+    phi = synth.fdf_arrs.phi_arr_radm2
     fwhm = float(synth.fdf_parameters["fwhm_rmsf_radm2"][0])
 
     with quiet_logs(logging.ERROR):
@@ -324,8 +324,8 @@ def test_multiscale_thin_matches_single_scale() -> None:
             synth, auto_mask=8, auto_threshold=1, multiscale=True
         )
 
-    single_fdf = single.fdf_arrs["fdf_clean_complex_arr"].to_numpy().astype(complex)
-    multi_fdf = multi.fdf_arrs["fdf_clean_complex_arr"].to_numpy().astype(complex)
+    single_fdf = single.fdf_arrs.fdf_clean_complex_arr
+    multi_fdf = multi.fdf_arrs.fdf_clean_complex_arr
     # Peak Faraday depth agrees within one channel.
     assert (
         abs(phi[np.argmax(np.abs(single_fdf))] - phi[np.argmax(np.abs(multi_fdf))])
@@ -404,11 +404,11 @@ def test_multiscale_wideband_preserves_point_flux() -> None:
         + 1j * rng.normal(0, 0.02, freq_hz.size)
     ).astype(np.complex128)
     synth = run_synth(noisy, freq_hz)
-    phi = synth.fdf_arrs["phi_arr_radm2"].to_numpy().astype(float)
+    phi = synth.fdf_arrs.phi_arr_radm2
     fwhm = float(synth.fdf_parameters["fwhm_rmsf_radm2"][0])
-    phi2 = synth.rmsf_arrs["phi2_arr_radm2"].to_numpy().astype(float)
-    dirty = synth.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
-    rmsf = synth.rmsf_arrs["rmsf_complex_arr"].to_numpy().astype(complex)
+    phi2 = synth.rmsf_arrs.phi2_arr_radm2
+    dirty = synth.fdf_arrs.fdf_dirty_complex_arr
+    rmsf = synth.rmsf_arrs.rmsf_complex_arr
     noise = float(synth.fdf_parameters["fdf_error_noise"][0])
     phi_max_scale = float(np.pi / lsq.min())
 
@@ -452,11 +452,11 @@ def test_multiscale_wideband_does_not_diverge() -> None:
         + 1j * rng.normal(0, 0.02, freq_hz.size)
     ).astype(np.complex128)
     synth = run_synth(noisy, freq_hz)
-    phi = synth.fdf_arrs["phi_arr_radm2"].to_numpy().astype(float)
+    phi = synth.fdf_arrs.phi_arr_radm2
     fwhm = float(synth.fdf_parameters["fwhm_rmsf_radm2"][0])
-    phi2 = synth.rmsf_arrs["phi2_arr_radm2"].to_numpy().astype(float)
-    dirty = synth.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
-    rmsf = synth.rmsf_arrs["rmsf_complex_arr"].to_numpy().astype(complex)
+    phi2 = synth.rmsf_arrs.phi2_arr_radm2
+    dirty = synth.fdf_arrs.fdf_dirty_complex_arr
+    rmsf = synth.rmsf_arrs.rmsf_complex_arr
     noise = float(synth.fdf_parameters["fdf_error_noise"][0])
     phi_max_scale = float(np.pi / lsq.min())
 
@@ -634,23 +634,20 @@ def multiscale_block(
         for rm_radm2 in (-30.0, 0.0, 30.0, 60.0)
     ]
     dirty = np.stack(
-        [
-            s.fdf_arrs["fdf_dirty_complex_arr"].to_numpy().astype(complex)
-            for s in synths
-        ],
+        [s.fdf_arrs.fdf_dirty_complex_arr for s in synths],
         axis=1,
     ).reshape(-1, 2, 2)
     synth = synths[0]
-    rmsf = synth.rmsf_arrs["rmsf_complex_arr"].to_numpy().astype(complex)
+    rmsf = synth.rmsf_arrs.rmsf_complex_arr
     rmsf_arr = np.broadcast_to(rmsf[:, None, None], (rmsf.size, 2, 2))
     if rmsf_scale is not None:
         rmsf_arr = rmsf_arr * rmsf_scale
     noise = float(synth.fdf_parameters["fdf_error_noise"][0])
     arrays = RMSynthArrays(
         dirty_fdf_arr=dirty,
-        phi_arr_radm2=synth.fdf_arrs["phi_arr_radm2"].to_numpy().astype(float),
+        phi_arr_radm2=synth.fdf_arrs.phi_arr_radm2,
         rmsf_arr=rmsf_arr,
-        phi_double_arr_radm2=synth.rmsf_arrs["phi2_arr_radm2"].to_numpy().astype(float),
+        phi_double_arr_radm2=synth.rmsf_arrs.phi2_arr_radm2,
         fwhm_rmsf_arr=np.array(float(synth.fdf_parameters["fwhm_rmsf_radm2"][0])),
     )
     options = RMCleanOptions(
