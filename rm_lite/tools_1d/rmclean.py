@@ -9,7 +9,7 @@ import polars as pl
 from numpy.typing import NDArray
 
 from rm_lite.tools_1d.rmsynth import RMSynth1DBatchResults, RMSynth1DResults
-from rm_lite.utils.arrays import at_precision, interp_rows
+from rm_lite.utils.arrays import at_precision
 from rm_lite.utils.clean import (
     MultiscaleOptions,
     RMCleanOptions,
@@ -21,7 +21,6 @@ from rm_lite.utils.synthesis import (
     TheoreticalNoise,
     frame_with_schema,
     get_fdf_parameters,
-    lambda2_to_freq,
     sigma_add_schema,
 )
 
@@ -137,15 +136,6 @@ def run_rmclean_from_synth(
     # The axes in double precision whatever the data's, as the functions below take them
     freq_arr_hz = stokes_i_arrs.freq_arr_hz.astype(np.float64)
     phi_arr_radm2 = fdf_arrs.phi_arr_radm2.astype(np.float64)
-    # np.interp needs ascending frequency, and the band may be stored descending
-    freq_order = np.argsort(freq_arr_hz)
-    stokes_i_reference_flux = float(
-        np.interp(
-            lambda2_to_freq(fdf_parameters["lam_sq_0_m2"].item()),
-            freq_arr_hz[freq_order],
-            stokes_i_arrs.stokes_i_model_arr[freq_order],
-        )
-    )
 
     fdf_dirty_arr = fdf_arrs.fdf_dirty_complex_arr
 
@@ -200,7 +190,7 @@ def run_rmclean_from_synth(
         complex_pol_arr=stokes_i_arrs.complex_pol_arr,
         lambda_sq_arr_m2=stokes_i_arrs.lambda_sq_arr_m2.astype(np.float64),
         lam_sq_0_m2=fdf_parameters["lam_sq_0_m2"].item(),
-        stokes_i_reference_flux=stokes_i_reference_flux,
+        stokes_i_reference_flux=float(stokes_i_arrs.stokes_i_ref_flux),
         theoretical_noise=theoretical_noise,
         fit_function=cast(
             "Literal['log', 'linear']",
@@ -297,12 +287,6 @@ def run_rmclean_from_synth_batch(
     phi_arr_radm2 = fdf_arrs.phi_arr_radm2[0].astype(np.float64)
     lam_sq_0_arr = synth_parameters["lam_sq_0_m2"].to_numpy().astype(np.float64)
     fwhm_arr = synth_parameters["fwhm_rmsf_radm2"].to_numpy().astype(np.float64)
-    freq_order = np.argsort(freq_arr_hz)
-    stokes_i_reference_flux = interp_rows(
-        lambda2_to_freq(lam_sq_0_arr),
-        freq_arr_hz[freq_order],
-        stokes_i_arrs.stokes_i_model_arr[:, freq_order].astype(np.float64),
-    )
 
     fdf_dirty_arr = fdf_arrs.fdf_dirty_complex_arr
     rmsf_arr = rmsf_arrs.rmsf_complex_arr
@@ -355,7 +339,7 @@ def run_rmclean_from_synth_batch(
             complex_pol_arr=stokes_i_arrs.complex_pol_arr,
             lambda_sq_arr_m2=stokes_i_arrs.lambda_sq_arr_m2[0].astype(np.float64),
             lam_sq_0_m2=lam_sq_0_arr,
-            stokes_i_reference_flux=stokes_i_reference_flux,
+            stokes_i_reference_flux=stokes_i_arrs.stokes_i_ref_flux,
             theoretical_noise=theoretical_noise,
             fit_function=cast(
                 "Literal['log', 'linear']", str(synth_parameters["fit_function"][0])

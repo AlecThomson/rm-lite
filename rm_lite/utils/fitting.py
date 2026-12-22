@@ -13,7 +13,7 @@ from dask.base import compute
 from numpy.typing import ArrayLike, NDArray
 from scipy import optimize, stats
 
-from rm_lite.utils.arrays import nb_median
+from rm_lite.utils.arrays import ArrayT, nb_median
 from rm_lite.utils.lmfit_numba import ModelSettings, lm_fit
 from rm_lite.utils.logging import logger, quiet_logs
 
@@ -1033,6 +1033,49 @@ def coefficient_names(
     return tuple(named[i] if i < len(named) else f"p{i}" for i in range(n_coeff))
 
 
+def flux_from_terms(coeffs: ArrayT, fit_function: Literal["log", "linear"]) -> ArrayT:
+    """Fitted Stokes I at the reference frequency, where `x = nu/nu_ref` is 1.
+
+    Args:
+        coeffs (ArrayT): Model terms in `coefficient_names` order, on the first axis.
+        fit_function ("log" | "linear"): Power law or polynomial.
+
+    Returns:
+        ArrayT: The flux, without the first axis.
+    """
+    return cast(ArrayT, coeffs[0] if fit_function == "log" else coeffs.sum(axis=0))
+
+
+def interp_model_flux(
+    ref_freq_hz: float,
+    freq_arr_hz: NDArray[np.floating],
+    model_arr: NDArray[np.floating],
+) -> float:
+    """A supplied Stokes I model at `ref_freq_hz`, from its finite channels.
+
+    In log-log, so a power law is exact across a gap in the band, or linear if
+    the model is not positive throughout.
+
+    Args:
+        ref_freq_hz (float): Reference frequency in Hz.
+        freq_arr_hz (NDArray[np.floating]): Channel frequencies in Hz, in any order.
+        model_arr (NDArray[np.floating]): Stokes I model per channel.
+
+    Returns:
+        float: The flux, held at the end channels outside the band. NaN if no
+            channel is finite.
+    """
+    good = np.isfinite(model_arr) & np.isfinite(freq_arr_hz)
+    if not good.any():
+        return np.nan
+    order = np.argsort(freq_arr_hz[good])
+    log_freq = np.log(freq_arr_hz[good][order])
+    model = np.asarray(model_arr[good][order], dtype=np.float64)
+    if (model > 0).all():
+        return float(np.exp(np.interp(np.log(ref_freq_hz), log_freq, np.log(model))))
+    return float(np.interp(ref_freq_hz, freq_arr_hz[good][order], model))
+
+
 def pad_coefficients(coeffs: ArrayLike, n_coeff: int) -> NDArray[np.floating]:
     """`coeffs` zero-padded to `n_coeff` terms, as a term the fit dropped is zero."""
     arr = np.asarray(coeffs, dtype=np.float64)
@@ -1605,17 +1648,13 @@ def ref_flux_from_block(
     """Interpolate a Stokes I model cube block at the reference frequency ->
     (cy, cx) reference-flux map block."""
     _, cy, cx = model_block.shape
-    # np.interp needs an ascending axis; sort so a descending-frequency cube
-    # (negative CDELT3) doesn't silently interpolate to garbage.
-    order = np.argsort(freq_arr_hz)
-    freq_sorted = freq_arr_hz[order]
     ref_flux = np.full((cy, cx), np.nan, dtype=np.float64)
     for y in range(cy):
         for x in range(cx):
             spec = model_block[:, y, x]
             if np.isfinite(spec).all():
-                ref_flux[y, x] = np.interp(
-                    ref_freq_for_pixel(ref_freq_hz, y, x), freq_sorted, spec[order]
+                ref_flux[y, x] = interp_model_flux(
+                    ref_freq_for_pixel(ref_freq_hz, y, x), freq_arr_hz, spec
                 )
     return ref_flux
 

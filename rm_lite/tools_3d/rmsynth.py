@@ -33,6 +33,7 @@ from rm_lite.utils.fitting import (
     coefficient_names,
     field_spectral_index,
     fit_stokes_cube,
+    flux_from_terms,
     ref_flux_from_block,
 )
 from rm_lite.utils.logging import logger, quiet_logs
@@ -907,6 +908,14 @@ def rmsynth_3d(
             freq_arr_hz=freq_arr_hz,
             ref_freq_hz=ref_freq_hz,
         )
+        ref_flux_map = da.map_blocks(
+            ref_flux_from_block,
+            stokes_i_model_cube,
+            drop_axis=0,
+            dtype=np.float64,
+            freq_arr_hz=freq_arr_hz,
+            ref_freq_hz=ref_freq_hz,
+        )
     elif stokes_i is not None:
         stokes_i = cast(da.Array, stokes_i.rechunk(stokes_q.chunks))
         if stokes_i_error is None and estimate_stokes_i_noise:
@@ -934,6 +943,7 @@ def rmsynth_3d(
         coeff_names = coefficient_names(int(coeff_cube.shape[0]), fit_function)
         stokes_i_model_error_cube = fit_cubes.model_error_cube
         alpha_error_map = fit_cubes.alpha_error_map
+        ref_flux_map = flux_from_terms(coeff_cube, fit_function)
 
     if stokes_i_model_cube is not None:
         # The fit runs in double precision; only what it hands back follows the
@@ -943,14 +953,6 @@ def rmsynth_3d(
         if stokes_i_model_error_cube is not None:
             stokes_i_model_error_cube = stokes_i_model_error_cube.astype(model_dtype)
         pol_cube = divide_quiet(pol_cube, stokes_i_model_cube)
-        ref_flux_map = da.map_blocks(
-            ref_flux_from_block,
-            stokes_i_model_cube,
-            drop_axis=0,
-            dtype=np.float64,
-            freq_arr_hz=freq_arr_hz,
-            ref_freq_hz=ref_freq_hz,
-        )
 
     if (
         weighting == "per_pixel"
