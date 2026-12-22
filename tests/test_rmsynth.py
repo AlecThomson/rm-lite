@@ -859,6 +859,205 @@ def test_rmsynth_batch_rows_are_the_1d_results(with_stokes_i: bool) -> None:
     assert_frames_close(batch.stokes_i_terms.drop("spectrum"), terms)
 
 
+@pytest.mark.parametrize(
+    ("with_stokes_i", "stokes_i_weighting"),
+    [(False, "global"), (True, "global"), (True, "per_pixel"), (True, None)],
+)
+def test_rmsynth_batch_defaults_are_the_1d_results(
+    with_stokes_i: bool, stokes_i_weighting: str | None
+) -> None:
+    """With the reference and weighting spectral index left at their defaults,
+    each row of the batch, and of its clean, is what 1D gives that spectrum."""
+    data = noisy_batch()
+    kwargs: dict[str, Any] = {
+        "d_phi_radm2": 5.0,
+        "phi_max_radm2": 1000.0,
+        "stokes_i_weighting": stokes_i_weighting,
+    }
+    stokes_i: dict[str, Any] = (
+        {
+            "stokes_i_arr": data.stokes_i_arr,
+            "stokes_i_error_arr": data.stokes_i_error_arr,
+        }
+        if with_stokes_i
+        else {}
+    )
+    batch = run_rmsynth_batch(
+        data.freq_arr_hz,
+        data.complex_pol_arr,
+        data.complex_pol_error,
+        **stokes_i,
+        **kwargs,
+    )
+    one_by_one = [
+        run_rmsynth(
+            data.freq_arr_hz,
+            data.complex_pol_arr[row],
+            data.complex_pol_error[row],
+            **{name: arr[row] for name, arr in stokes_i.items()},
+            **kwargs,
+        )
+        for row in range(4)
+    ]
+    assert_frames_close(
+        batch.fdf_parameters, pl.concat([r.fdf_parameters for r in one_by_one])
+    )
+    for group in ("fdf_arrs", "rmsf_arrs"):
+        for name in getattr(batch, group)._fields:
+            np.testing.assert_allclose(
+                getattr(getattr(batch, group), name),
+                np.stack([getattr(getattr(r, group), name) for r in one_by_one]),
+                rtol=1e-6,
+                atol=1e-12,
+                err_msg=f"{group}.{name}",
+            )
+    assert_frames_close(
+        run_rmclean_from_synth_batch(batch).fdf_parameters,
+        pl.concat([run_rmclean_from_synth(r).fdf_parameters for r in one_by_one]),
+    )
+
+
+def test_rmsynth_batch_row_does_not_depend_on_the_rest() -> None:
+    """A spectrum gives the same row alone as among others, by default."""
+    data = noisy_batch()
+
+    def rows(index: list[int]) -> pl.DataFrame:
+        return run_rmsynth_batch(
+            data.freq_arr_hz,
+            data.complex_pol_arr[index],
+            data.complex_pol_error[index],
+            stokes_i_arr=data.stokes_i_arr[index],
+            stokes_i_error_arr=data.stokes_i_error_arr[index],
+            spectrum_ids=index,
+            d_phi_radm2=5.0,
+            phi_max_radm2=1000.0,
+        ).fdf_parameters
+
+    alone = rows([2])
+    among = rows([3, 2, 0]).filter(pl.col("spectrum") == 2)
+    assert_frames_close(among, alone)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "one_spectrum",
+        "same_noise",
+        "pinned_reference",
+        "different_noise_shapes",
+        "stokes_i_pinned",
+    ],
+)
+def test_rmsynth_batch_flagged_in_every_spectrum_is_the_1d_results(case: str) -> None:
+    """Channels flagged in every spectrum carry no weight, so a reference and RMSF
+    shared because the weights look alike are still each spectrum's own."""
+    data = noisy_batch()
+    rows = [0] if case == "one_spectrum" else [0, 2, 3]
+    pol = data.complex_pol_arr[rows].copy()
+    pol_error = data.complex_pol_error[rows].copy()
+    kwargs: dict[str, Any] = {
+        "d_phi_radm2": 5.0,
+        "phi_max_radm2": 1000.0,
+        "lam_sq_0_m2": "per_pixel",
+    }
+    per_spectrum: dict[str, Any] = {}
+    if case == "one_spectrum":
+        pol[:, 100:110] = np.nan
+    elif case in ("same_noise", "pinned_reference"):
+        pol[:, 50:170] = np.nan
+        pol_error = np.broadcast_to(pol_error[0], pol.shape).copy()
+        if case == "pinned_reference":
+            kwargs["lam_sq_0_m2"] = 0.1
+    elif case == "different_noise_shapes":
+        rng = np.random.default_rng(5)
+        pol_error *= rng.uniform(0.5, 2.0, pol.shape)
+        pol[:, 200:210] = np.nan
+        pol_error[:, 200:210] = np.nan
+    else:
+        pol[:, 50:170] = np.nan
+        kwargs["stokes_i_weight_alpha"] = -0.7
+        per_spectrum = {
+            "stokes_i_arr": data.stokes_i_arr[rows],
+            "stokes_i_error_arr": data.stokes_i_error_arr[rows],
+        }
+    batch = run_rmsynth_batch(
+        data.freq_arr_hz, pol, pol_error, **per_spectrum, **kwargs
+    )
+    one_by_one = [
+        run_rmsynth(
+            data.freq_arr_hz,
+            pol[row],
+            pol_error[row],
+            **{name: arr[row] for name, arr in per_spectrum.items()},
+            **kwargs,
+        )
+        for row in range(len(rows))
+    ]
+    assert_frames_close(
+        batch.fdf_parameters, pl.concat([r.fdf_parameters for r in one_by_one])
+    )
+    assert_frames_close(
+        run_rmclean_from_synth_batch(batch).fdf_parameters,
+        pl.concat([run_rmclean_from_synth(r).fdf_parameters for r in one_by_one]),
+    )
+
+
+def test_rmsynth_batch_auto_shares_one_reference() -> None:
+    """lam_sq_0_m2="auto" means what it does in 3D: one weighted mean over the
+    batch, between the spectra's own."""
+    data = noisy_batch()
+    unflagged = [0, 2, 3]
+
+    def references(**kwargs: Any) -> NDArray[np.float64]:
+        return np.asarray(
+            run_rmsynth_batch(
+                data.freq_arr_hz,
+                data.complex_pol_arr[unflagged],
+                data.complex_pol_error[unflagged],
+                stokes_i_arr=data.stokes_i_arr[unflagged],
+                stokes_i_error_arr=data.stokes_i_error_arr[unflagged],
+                d_phi_radm2=5.0,
+                phi_max_radm2=1000.0,
+                **kwargs,
+            ).fdf_parameters["lam_sq_0_m2"],
+            dtype=np.float64,
+        )
+
+    own = references()
+    shared = references(lam_sq_0_m2="auto")
+    assert np.ptp(own) > 0
+    np.testing.assert_allclose(shared, shared[0])
+    assert own.min() < shared[0] < own.max()
+
+
+@pytest.mark.parametrize(
+    ("pinned", "shared"),
+    [
+        ({}, False),
+        ({"lam_sq_0_m2": 0.1}, False),
+        ({"stokes_i_weight_alpha": -0.7}, True),
+        ({"stokes_i_weight_alpha": "auto", "lam_sq_0_m2": "auto"}, True),
+    ],
+)
+def test_rmsynth_batch_shares_one_rmsf_only_when_pinned(
+    pinned: dict[str, Any], shared: bool
+) -> None:
+    """Spectra with the same flags and noise up to a scale share one RMSF, the
+    fast case, once the weighting spectral index is pinned or "auto"; by default
+    each has its own."""
+    data = noisy_batch()
+    unflagged = [0, 2, 3]
+    batch = run_rmsynth_batch(
+        data.freq_arr_hz,
+        data.complex_pol_arr[unflagged],
+        data.complex_pol_error[unflagged],
+        stokes_i_arr=data.stokes_i_arr[unflagged],
+        stokes_i_error_arr=data.stokes_i_error_arr[unflagged],
+        **pinned,
+    )
+    assert (batch.rmsf_arrs.rmsf_complex_arr.strides[0] == 0) is shared
+
+
 def test_rmsynth_batch_names_its_spectra() -> None:
     data = noisy_batch(n_spec=2)
     batch = run_rmsynth_batch(

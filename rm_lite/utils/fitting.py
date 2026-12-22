@@ -1372,25 +1372,107 @@ def field_spectral_index(
             error = np.asarray(stokes_i_error, dtype=np.float64) / np.sqrt(count)
         else:
             error = np.zeros_like(mean)
-    good = np.isfinite(mean) & np.isfinite(error)
-    if int(good.sum()) < 3:
-        logger.warning("Too few channels to fit the field's Stokes I; using alpha=0.")
+    alpha = spectrum_power_law_index(freq_arr_hz, mean, error, fit_options)
+    if not np.isfinite(alpha):
+        logger.warning("The field's Stokes I gave no spectral index; using alpha=0.")
         return 0.0
+    logger.info(f"Field-wide Stokes I spectral index for the weights: {alpha:.3f}")
+    return alpha
+
+
+def spectrum_power_law_index(
+    freq_arr_hz: NDArray[np.floating],
+    stokes_i_arr: NDArray[np.floating],
+    stokes_i_error_arr: NDArray[np.floating],
+    fit_options: StokesIFitOptions,
+) -> float:
+    """Power-law index of one Stokes I spectrum, fitted on its finite channels.
+
+    Args:
+        freq_arr_hz (NDArray[np.floating]): Frequencies in Hz.
+        stokes_i_arr (NDArray[np.floating]): Stokes I.
+        stokes_i_error_arr (NDArray[np.floating]): Its errors; zeros for an
+            unweighted fit.
+        fit_options (StokesIFitOptions): Loss and its scale.
+
+    Returns:
+        float: The index, or NaN with fewer than 3 channels or no fit.
+    """
+    good = np.isfinite(stokes_i_arr) & np.isfinite(stokes_i_error_arr)
+    if int(good.sum()) < 3:
+        return np.nan
     fit = static_fit(
         freq_arr_hz[good],
         float(np.exp(np.mean(np.log(freq_arr_hz[good])))),
-        mean[good],
-        error[good],
+        stokes_i_arr[good],
+        stokes_i_error_arr[good],
         fit_order=1,
         fit_function="log",
         robust_loss=fit_options.robust_loss,
         f_scale=fit_options.f_scale,
     )
-    alpha = float(np.asarray(fit.popt)[1])
-    if not np.isfinite(alpha):
-        logger.warning("The field's Stokes I gave no spectral index; using alpha=0.")
-        return 0.0
-    logger.info(f"Field-wide Stokes I spectral index for the weights: {alpha:.3f}")
+    return float(np.asarray(fit.popt)[1])
+
+
+def pixel_power_law_indices(
+    stokes_i: da.Array,
+    stokes_i_error: NDArray[np.floating] | da.Array | None,
+    freq_arr_hz: NDArray[np.floating],
+    fit_options: StokesIFitOptions,
+) -> NDArray[np.floating]:
+    """`spectrum_power_law_index` of every pixel above the SNR cut.
+
+    Args:
+        stokes_i (da.Array): Stokes I cube, (n_freq, ny, nx).
+        stokes_i_error (NDArray[np.floating] | da.Array | None): Its errors,
+            (n_freq,) or (n_freq, ny, nx); None for unweighted fits.
+        freq_arr_hz (NDArray[np.floating]): Frequencies in Hz.
+        fit_options (StokesIFitOptions): Loss, its scale and the SNR cut.
+
+    Returns:
+        NDArray[np.floating]: Indices, (ny, nx): NaN where Stokes I is blank or
+            below the SNR cut, as the Stokes I fit skips those pixels, and 0
+            where the fit gives none.
+    """
+    error = (
+        da.zeros_like(stokes_i)
+        if stokes_i_error is None
+        else da.asarray(stokes_i_error)
+    )
+    if error.ndim == 1:
+        error = error[:, np.newaxis, np.newaxis]
+    alpha = da.map_blocks(
+        _power_law_index_block,
+        stokes_i,
+        da.broadcast_to(error, stokes_i.shape).rechunk(stokes_i.chunks),
+        drop_axis=0,
+        dtype=np.float64,
+        freq_arr_hz=freq_arr_hz,
+        fit_options=fit_options,
+    )
+    return np.asarray(compute(alpha)[0])
+
+
+def _power_law_index_block(
+    i_block: NDArray[np.floating],
+    err_block: NDArray[np.floating],
+    freq_arr_hz: NDArray[np.floating],
+    fit_options: StokesIFitOptions,
+) -> NDArray[np.floating]:
+    _, cy, cx = i_block.shape
+    alpha = np.zeros((cy, cx), dtype=np.float64)
+    for y in range(cy):
+        for x in range(cx):
+            spectrum, error = i_block[:, y, x], err_block[:, y, x]
+            if not np.isfinite(spectrum).any() or (
+                fit_options.snr_cut is not None
+                and stokes_i_snr(spectrum, error) < fit_options.snr_cut
+            ):
+                alpha[y, x] = np.nan
+                continue
+            value = spectrum_power_law_index(freq_arr_hz, spectrum, error, fit_options)
+            if np.isfinite(value):
+                alpha[y, x] = value
     return alpha
 
 

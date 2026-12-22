@@ -34,6 +34,7 @@ from rm_lite.utils.fitting import (
     field_spectral_index,
     fit_stokes_cube,
     flux_from_terms,
+    pixel_power_law_indices,
     ref_flux_from_block,
 )
 from rm_lite.utils.logging import logger, quiet_logs
@@ -48,6 +49,7 @@ from rm_lite.utils.synthesis import (
     RMSynthParams,
     StokesIWeighting,
     TheoreticalNoise,
+    WeightAlphaMode,
     WeightType,
     apply_weight_type,
     compute_phi_grid,
@@ -120,8 +122,8 @@ class RMSynth3DResults(NamedTuple):
     """How RM-CLEAN rebuilds the RMSF per block; set with `rmsf_cube`"""
     stokes_i_weighting: StokesIWeighting | None = None
     """How the weights followed the Stokes I division; None if they did not"""
-    stokes_i_weight_alpha: float | None = None
-    """Spectral index of the weighting power law; None if unused"""
+    stokes_i_weight_alpha: float | NDArray[np.floating] | None = None
+    """Spectral index of the weighting power law, a map when per-pixel; None if unused"""
 
 
 def _compute_global_params(
@@ -625,11 +627,36 @@ def _stokes_i_weight_alpha(
     stokes_i_error: NDArray[np.floating] | da.Array | None,
     freq_arr_hz: NDArray[np.floating],
     fit_options: StokesIFitOptions,
-) -> float:
-    """The field-wide spectral index, pinned or fitted to the summed Stokes I."""
+) -> float | NDArray[np.floating]:
+    """The spectral index for the weights: pinned, fitted to the summed Stokes I,
+    or fitted to each pixel's, as a (ny, nx) map."""
+    if fdf_options.stokes_i_weight_alpha == "per_pixel":
+        return pixel_power_law_indices(
+            stokes_i, stokes_i_error, freq_arr_hz, fit_options
+        )
     if fdf_options.stokes_i_weight_alpha != "auto":
         return float(fdf_options.stokes_i_weight_alpha)
     return field_spectral_index(stokes_i, stokes_i_error, freq_arr_hz, fit_options)
+
+
+def _scale_by_power_law(
+    weight_arr: NDArray[Any] | da.Array,
+    freq_arr_hz: NDArray[np.floating],
+    alpha: float | NDArray[np.floating],
+    chunks: tuple[tuple[int, ...], ...],
+) -> NDArray[Any] | da.Array:
+    """`weight_arr` times the squared power law, in its own dtype; a lazy cube
+    when each pixel has its own index."""
+    if np.ndim(alpha) == 0:
+        return _scale_channels(
+            weight_arr, stokes_i_template(freq_arr_hz, float(alpha)) ** 2
+        )
+    alpha_map = da.from_array(np.asarray(alpha), chunks=chunks[1:])
+    # nu over the band's log-centre, as `stokes_i_template`
+    ratio = stokes_i_template(freq_arr_hz, 1.0)[:, np.newaxis, np.newaxis]
+    if weight_arr.ndim == 1:
+        weight_arr = np.asarray(weight_arr)[:, np.newaxis, np.newaxis]
+    return (weight_arr * ratio ** (2 * alpha_map[np.newaxis])).astype(weight_arr.dtype)
 
 
 def rmsynth_3d(
@@ -656,7 +683,7 @@ def rmsynth_3d(
     stokes_i_robust_loss: RobustLoss = "cauchy",
     stokes_i_f_scale: float = 3.0,
     stokes_i_weighting: StokesIWeighting | None = "global",
-    stokes_i_weight_alpha: float | Literal["auto"] = "auto",
+    stokes_i_weight_alpha: float | WeightAlphaMode = "auto",
     model_error: ModelErrorType | None = None,
     n_error_samples: int = 1000,
     per_pixel_rmsf: bool = False,
@@ -726,9 +753,11 @@ def rmsynth_3d(
             one power law for the field, giving one RMSF; "per_pixel" uses each
             pixel's model, most sensitive but with an RMSF that varies with
             spectral index; None keeps 1/sigma^2. Defaults to "global".
-        stokes_i_weight_alpha (float | "auto", optional): Spectral index for
-            "global", or "auto" to fit the field-averaged Stokes I. Pin it to share
-            one RMSF between fields. Defaults to "auto".
+        stokes_i_weight_alpha (float | WeightAlphaMode, optional): Spectral index
+            the weights start from, "auto" to fit the field-averaged Stokes I, or
+            "per_pixel" to fit each pixel above `stokes_i_snr_cut`, which gives
+            each its own RMSF. Pin it to share one RMSF between fields.
+            Defaults to "auto".
         model_error ("monte_carlo" | "linear" | None, optional): Also propagate the
             fit covariance to a model error cube and alpha error map.
             Defaults to None.
@@ -800,8 +829,18 @@ def rmsynth_3d(
         else None
     )
     noise_weight_arr = weight_arr
-    weight_alpha: float | None = None
+    weight_alpha: float | NDArray[np.floating] | None = None
     if stokes_i_source is not None and weighting is not None:
+        if (
+            fdf_options.stokes_i_weight_alpha == "per_pixel"
+            and stokes_i_model is None
+            and stokes_i_error is None
+            and estimate_stokes_i_noise
+        ):
+            # The per-pixel index needs the noise for its SNR cut
+            stokes_i_error = estimate_single_stokes_channel_noise(
+                cast(da.Array, stokes_i_source.rechunk(stokes_q.chunks))
+            )
         weight_alpha = _stokes_i_weight_alpha(
             fdf_options,
             stokes_i_source,
@@ -811,8 +850,8 @@ def rmsynth_3d(
         )
         # The field-wide shape sets the weights up to the fit, so lam_sq_0_m2 and
         # the Stokes I reference frequency follow them in either mode.
-        weight_arr = _scale_channels(
-            weight_arr, stokes_i_template(freq_arr_hz, weight_alpha) ** 2
+        weight_arr = _scale_by_power_law(
+            weight_arr, freq_arr_hz, weight_alpha, stokes_q.chunks
         )
     if weighting == "per_pixel" and not per_pixel_rmsf:
         logger.info(
@@ -1286,7 +1325,7 @@ def rmsynth_3d_from_fits(
     stokes_i_robust_loss: RobustLoss = "cauchy",
     stokes_i_f_scale: float = 3.0,
     stokes_i_weighting: StokesIWeighting | None = "global",
-    stokes_i_weight_alpha: float | Literal["auto"] = "auto",
+    stokes_i_weight_alpha: float | WeightAlphaMode = "auto",
     model_error: ModelErrorType | None = None,
     n_error_samples: int = 1000,
     per_pixel_rmsf: bool = False,

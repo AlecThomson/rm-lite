@@ -14,6 +14,7 @@ medium a few times it, and high ten times or more.
 | `per_pixel_rmsf=True` (cubes)            | `False`    | Computes an RMSF for every pixel, where the default computes one for the whole cube                    | Medium, mostly memory: the RMSF cube is several times the FDF cube                     | Pixels have different channels flagged or different weights, as at the edges of a mosaic. A shared RMSF is wrong for those pixels |
 | `lam_sq_0_m2="per_pixel"`                | `"auto"`   | Gives each pixel its own reference $\lambda^2$, from its own weights                                   | Medium, mostly memory: each pixel then needs its own RMSF                              | Coverage varies across the field. Angles are then at a different $\lambda^2$ in each pixel, so not directly comparable            |
 | `stokes_i_weighting="per_pixel"`         | `"global"` | Weights each pixel's channels by its own Stokes I model                                                | Medium, mostly memory: each pixel then needs its own RMSF                              | You want the best signal-to-noise in each pixel, and can accept an RMSF that changes with spectral index                          |
+| `stokes_i_weight_alpha="per_pixel"`      | `"auto"`   | Fits each pixel's own power-law index for the weights, where the default fits one to the field         | Medium: a fit per pixel above the SNR cut, and each pixel then needs its own RMSF      | Spectral index varies across the field and each pixel's weights should follow its own                                             |
 | `do_fit_rmsf=True`                       | `False`    | Measures the RMSF width with a fit, where the default uses $3.8 / (\lambda^2_{max} - \lambda^2_{min})$ | Low when the pixels share one RMSF. High when each has its own, as every one is fitted | Uneven weighting or flagging changes the RMSF's shape, and you need accurate RM errors                                            |
 | `fit_order` below 0                      | `2`        | Fits each Stokes I order up to `abs(fit_order)` and keeps the best                                     | Medium: one fit per order                                                              | Spectral curvature varies across the field                                                                                        |
 | `model_error="linear"`                   | `None`     | Gives errors on the Stokes I model and spectral index, and adds them to the Q/U noise                  | Medium: an error calculation for each pixel's fit                                      | You need those errors and the sources are bright                                                                                  |
@@ -33,6 +34,13 @@ spectra with unusual flagging in a batch of their own. The results are the same,
 and the rest of the batch stays fast.
 
 `rm-lite` logs when and why this happens, at INFO level.
+
+## Batches
+
+By default each spectrum in a batch has its own reference $\lambda^2$, and with
+Stokes I its own weighting index and RMSF. Pinning `stokes_i_weight_alpha` and
+`lam_sq_0_m2` is faster, as spectra with the same flagging and noise shape then
+share one RMSF.
 
 ## Threads and processes
 
