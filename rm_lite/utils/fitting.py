@@ -571,8 +571,7 @@ def _fit_weights(
         _FitWeights: Errors to divide by, whether they are real, and the loss.
     """
     if np.all(np.isfinite(stokes_i_error_arr) & (stokes_i_error_arr > 0)):
-        # A copy is writable, so both returns have one type for read-only errors
-        return _FitWeights(stokes_i_error_arr.copy(), True, settings)
+        return _FitWeights(stokes_i_error_arr, True, settings)
     return _FitWeights(
         np.ones(stokes_i_error_arr.size), False, ModelSettings(settings.log_model, 0.0)
     )
@@ -817,10 +816,10 @@ def static_fit(
         raise ValueError(msg)
     settings = _model_settings(fit_function, robust_loss, f_scale)
     x_arr = np.ascontiguousarray(freq_arr_hz / ref_freq_hz, dtype=np.float64)
-    stokes_i_arr = np.ascontiguousarray(stokes_i_arr, dtype=np.float64)
-    weights = _fit_weights(
-        np.ascontiguousarray(stokes_i_error_arr, dtype=np.float64), settings
-    )
+    # Copies are writable: numba compiles the fit again for a read-only array, and
+    # cannot type `_fit_weights` for one
+    stokes_i_arr = np.array(stokes_i_arr, dtype=np.float64)
+    weights = _fit_weights(np.array(stokes_i_error_arr, dtype=np.float64), settings)
     p0 = _initial_guess(stokes_i_arr, fit_order + 1)
     bounds = ([0.0] + [-np.inf] * fit_order, [np.inf] * (fit_order + 1))
     loss_kwargs: dict[str, Any] = (
