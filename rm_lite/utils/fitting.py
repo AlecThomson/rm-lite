@@ -571,7 +571,8 @@ def _fit_weights(
         _FitWeights: Errors to divide by, whether they are real, and the loss.
     """
     if np.all(np.isfinite(stokes_i_error_arr) & (stokes_i_error_arr > 0)):
-        return _FitWeights(stokes_i_error_arr, True, settings)
+        # A copy is writable, so both returns have one type for read-only errors
+        return _FitWeights(stokes_i_error_arr.copy(), True, settings)
     return _FitWeights(
         np.ones(stokes_i_error_arr.size), False, ModelSettings(settings.log_model, 0.0)
     )
