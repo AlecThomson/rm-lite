@@ -1525,6 +1525,21 @@ def dropped_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     ]
 
 
+def test_a_spectrum_with_no_stokes_i_at_all() -> None:
+    """Alone it is an error, in a batch only its own row is blank."""
+    data = wide_batch()
+    expected = whole_batch(data).fdf_parameters
+    stokes_i = data.stokes_i_arr.copy()
+    stokes_i[0] = np.nan
+    data = data._replace(stokes_i_arr=stokes_i)
+    with pytest.raises(ValueError, match="All channels have been masked"):
+        one_spectrum(data, 0)
+    parameters = whole_batch(data).fdf_parameters
+    assert np.isnan(parameters["peak_rm_fit"][0])
+    assert np.isnan(parameters["frac_pol"][0])
+    assert_frames_close(parameters[1:], expected[1:])
+
+
 def test_warns_once_of_channels_without_stokes_i(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
