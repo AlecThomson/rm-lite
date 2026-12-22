@@ -25,6 +25,19 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # PyPI sorts a calendar version above every SemVer one, and an upload
+      # cannot be replaced, so stop a wrong tag here
+      - name: Check the release tag is SemVer
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          n='(0|[1-9][0-9]*)'
+          if ! [[ "$TAG" =~ ^v(0|[1-9][0-9]{0,2})\.$n\.$n(-(alpha|beta|rc)\.$n)?$ ]]; then
+            echo "::error::Tag '$TAG' is not SemVer, like v0.33.0 or v1.0.0-rc.1"
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -58,3 +71,21 @@ jobs:
         # Remember to tell (test-)pypi about this repo before publishing
         # Remove this line to publish to PyPI
         # repository-url: https://pypi.org/legacy/
+
+  stable-docs:
+    # Read the Docs builds "stable" from the highest version tag, which is a
+    # calendar version. A branch named stable overrides that.
+    needs: [publish]
+    name: Point the stable docs at this release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    if: github.event_name == 'release' && !github.event.release.prerelease
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Move the stable branch
+        run: git push --force origin HEAD:refs/heads/stable
