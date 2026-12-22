@@ -24,9 +24,15 @@ from rm_lite.utils.fitting import (
     fit_stokes_i_model,
     fit_stokes_i_spectra,
     interp_model_flux,
+    spectrum_power_law_index,
     static_fit,
 )
-from rm_lite.utils.lmfit_numba import ModelSettings, _robust_cost, lm_fit
+from rm_lite.utils.lmfit_numba import (
+    ModelSettings,
+    _robust_cost,
+    _solve_normal,
+    lm_fit,
+)
 from scipy import stats
 
 pytestmark = [
@@ -613,3 +619,55 @@ def test_interp_model_flux(step: int) -> None:
     crossing = freq_arr_hz / 1e9 - 1
     assert interp_model_flux(1.1e9, freq_arr_hz, crossing) == pytest.approx(0.1)
     assert np.isnan(interp_model_flux(1.1e9, freq_arr_hz, np.full(4, np.nan)))
+
+
+@pytest.mark.parametrize("n_param", [1, 2, 3, 5])
+def test_solve_normal_matches_numpy(n_param: int) -> None:
+    rng = np.random.default_rng(n_param)
+    jac = rng.normal(size=(30, n_param))
+    hess, grad = jac.T @ jac, rng.normal(size=n_param)
+    np.testing.assert_allclose(
+        _solve_normal(hess, grad), np.linalg.solve(hess, grad), rtol=1e-10
+    )
+
+
+def test_solve_normal_takes_pinv_where_singular() -> None:
+    """Two equal columns, and one of zeros, give the least-norm step"""
+    jac = np.random.default_rng(0).normal(size=(30, 4))
+    jac[:, 2], jac[:, 3] = jac[:, 1], 0.0
+    hess, grad = jac.T @ jac, jac.T @ np.ones(30)
+    np.testing.assert_allclose(
+        _solve_normal(hess, grad), np.linalg.pinv(hess) @ grad, atol=1e-12
+    )
+
+
+@pytest.mark.parametrize("weighted", [True, False])
+@pytest.mark.parametrize("f_scale", [3, 3.0])
+def test_power_law_index_block_matches_one_at_a_time(
+    weighted: bool, f_scale: float
+) -> None:
+    """Every pixel of a block has `spectrum_power_law_index`'s index, with some
+    channels flagged, and one pixel blank, faint, or too flagged to fit"""
+    rng = np.random.default_rng(11)
+    freq_arr_hz = np.linspace(0.8e9, 1.088e9, 36)
+    alpha = rng.normal(-0.7, 0.5, size=(3, 4))
+    i_block = 0.1 * (freq_arr_hz[:, None, None] / 0.94e9) ** alpha
+    err_block = np.full(i_block.shape, 1e-3 if weighted else 0.0)
+    i_block += rng.normal(0, 1e-3, i_block.shape)
+    i_block[rng.random(i_block.shape) < 0.05] = np.nan
+    i_block[:, 0, 0] = np.nan
+    i_block[2:, 0, 1] = np.nan
+    if weighted:
+        i_block[:, 0, 2] = rng.normal(0, 1e-3, 36)
+    freq_arr_hz.flags.writeable = False
+    options = StokesIFitOptions(f_scale=f_scale, snr_cut=5.0 if weighted else None)
+    result = fitting._power_law_index_block(i_block, err_block, freq_arr_hz, options)
+    assert np.isnan(result[0, 0])
+    assert result[0, 1] == 0
+    assert np.isnan(result[0, 2]) == weighted
+    for y, x in np.argwhere(np.isfinite(result) & (result != 0)):
+        expected = spectrum_power_law_index(
+            freq_arr_hz, i_block[:, y, x], err_block[:, y, x], options
+        )
+        assert result[y, x] == pytest.approx(expected, rel=1e-9)
+    assert np.count_nonzero(np.isfinite(result)) == (10 if weighted else 11)

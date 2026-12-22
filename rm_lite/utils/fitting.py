@@ -1415,6 +1415,47 @@ def spectrum_power_law_index(
     return float(np.asarray(fit.popt)[1])
 
 
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+def _power_law_indices(
+    i_rows: NDArray[np.floating],
+    err_rows: NDArray[np.floating],
+    freq_arr_hz: NDArray[np.floating],
+    settings: ModelSettings,
+) -> tuple[NDArray[np.floating], NDArray[np.bool_]]:
+    """Compiled `spectrum_power_law_index` of every spectrum.
+
+    Args:
+        i_rows (NDArray[np.floating]): Stokes I, (n_spec, n_freq).
+        err_rows (NDArray[np.floating]): Its errors; zeros for unweighted fits.
+        freq_arr_hz (NDArray[np.floating]): Frequencies in Hz.
+        settings (ModelSettings): Model and loss.
+
+    Returns:
+        tuple[NDArray[np.floating], NDArray[np.bool_]]: Indices, NaN with fewer
+            than 3 channels, and which spectra `lm_fit` left to scipy.
+    """
+    alpha = np.full(i_rows.shape[0], np.nan)
+    needs_scipy = np.zeros(i_rows.shape[0], dtype=np.bool_)
+    for spec in range(i_rows.shape[0]):
+        good = np.isfinite(i_rows[spec]) & np.isfinite(err_rows[spec])
+        if np.count_nonzero(good) < 3:
+            continue
+        freq_good, i_good = freq_arr_hz[good], i_rows[spec][good]
+        weights = _fit_weights(err_rows[spec][good], settings)
+        fit = lm_fit(
+            freq_good / np.exp(np.mean(np.log(freq_good))),
+            i_good,
+            weights.sigma,
+            _initial_guess(i_good, 2),
+            weights.settings,
+        )
+        if fit.converged:
+            alpha[spec] = fit.popt[1]
+        else:
+            needs_scipy[spec] = True
+    return alpha, needs_scipy
+
+
 def pixel_power_law_indices(
     stokes_i: da.Array,
     stokes_i_error: NDArray[np.floating] | da.Array | None,
@@ -1460,21 +1501,30 @@ def _power_law_index_block(
     freq_arr_hz: NDArray[np.floating],
     fit_options: StokesIFitOptions,
 ) -> NDArray[np.floating]:
-    _, cy, cx = i_block.shape
-    alpha = np.zeros((cy, cx), dtype=np.float64)
-    for y in range(cy):
-        for x in range(cx):
-            spectrum, error = i_block[:, y, x], err_block[:, y, x]
-            if not np.isfinite(spectrum).any() or (
-                fit_options.snr_cut is not None
-                and stokes_i_snr(spectrum, error) < fit_options.snr_cut
-            ):
-                alpha[y, x] = np.nan
-                continue
-            value = spectrum_power_law_index(freq_arr_hz, spectrum, error, fit_options)
-            if np.isfinite(value):
-                alpha[y, x] = value
-    return alpha
+    n_freq, cy, cx = i_block.shape
+    i_rows = np.ascontiguousarray(i_block.reshape(n_freq, -1).T, dtype=np.float64)
+    err_rows = np.ascontiguousarray(err_block.reshape(n_freq, -1).T, dtype=np.float64)
+    skipped = np.asarray(~np.isfinite(i_rows).any(axis=1))
+    if fit_options.snr_cut is not None:
+        for spec in np.flatnonzero(~skipped):
+            snr = stokes_i_snr(i_rows[spec], err_rows[spec])
+            skipped[spec] = snr < fit_options.snr_cut
+    fitted = np.flatnonzero(~skipped)
+    alpha = np.full(cy * cx, np.nan)
+    alpha[fitted], needs_scipy = _power_law_indices(
+        i_rows[fitted],
+        err_rows[fitted],
+        # Copied, as numba would compile again for a read-only array
+        np.array(freq_arr_hz, dtype=np.float64),
+        _model_settings("log", fit_options.robust_loss, fit_options.f_scale),
+    )
+    for spec in fitted[needs_scipy]:
+        alpha[spec] = spectrum_power_law_index(
+            freq_arr_hz, i_rows[spec], err_rows[spec], fit_options
+        )
+    # 0 where a spectrum above the cut has no fit
+    alpha[fitted] = np.where(np.isfinite(alpha[fitted]), alpha[fitted], 0.0)
+    return alpha.reshape(cy, cx)
 
 
 def _block_stokes_i_error(

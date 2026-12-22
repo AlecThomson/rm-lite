@@ -329,10 +329,13 @@ def run_rmclean_from_synth_batch(
         )
     )
 
+    # Contiguous along each spectrum, as everything after reads it
+    clean_fdf_arr = np.ascontiguousarray(np.asarray(clean_fdf_arr).T)
+
     spectrum = synth_parameters.select("spectrum")
     fdf_parameters = spectrum.hstack(
         get_fdf_parameters(
-            fdf_arr=np.asarray(clean_fdf_arr).T,
+            fdf_arr=clean_fdf_arr,
             phi_arr_radm2=phi_arr_radm2,
             fwhm_rmsf_radm2=fwhm_arr,
             freq_arr_hz=freq_arr_hz,
@@ -353,7 +356,7 @@ def run_rmclean_from_synth_batch(
     rmclean_arrs = RMCleanArrays(
         phi_arr_radm2=fdf_arrs.phi_arr_radm2,
         fdf_dirty_complex_arr=fdf_dirty_arr,
-        fdf_clean_complex_arr=at_precision(np.asarray(clean_fdf_arr).T, dtype),
+        fdf_clean_complex_arr=at_precision(clean_fdf_arr, dtype),
         fdf_model_complex_arr=at_precision(np.asarray(model_fdf_arr).T, dtype),
         fdf_residual_complex_arr=at_precision(np.asarray(resid_fdf_arr).T, dtype),
     )

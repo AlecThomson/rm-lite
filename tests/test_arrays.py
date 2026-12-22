@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from astropy.stats import mad_std
 from rm_lite.utils.arrays import (
     arange,
     interp_rows,
+    nan_mad_std_rows,
+    nan_median_rows,
     nb_median,
     nb_nanargmax_abs,
     nb_partition,
@@ -150,3 +153,27 @@ def test_interp_rows_is_np_interp_per_row():
     x = np.array([4.2, xp[17], xp[0], xp[-1], -3.0, 12.0])
     expected = [np.interp(x[i], xp, fp[i]) for i in range(6)]
     np.testing.assert_allclose(interp_rows(x, xp, fp), expected, rtol=1e-14)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("n_value", [1, 2, 7, 200])
+def test_nan_row_statistics_match_numpy_and_astropy(
+    dtype: type[np.floating], n_value: int
+) -> None:
+    """Rows with different numbers of NaN, odd and even counts, and one all NaN"""
+    rng = np.random.default_rng(3)
+    arr = rng.normal(size=(40, n_value)).astype(dtype)
+    arr[rng.random(arr.shape) < 0.3 * rng.random((40, 1))] = np.nan
+    arr[0], arr[1] = np.nan, 1.0
+    medians, stds = nan_median_rows(arr), nan_mad_std_rows(arr)
+    assert medians.dtype == stds.dtype == dtype
+    for row, values in enumerate(arr):
+        good = values[~np.isnan(values)]
+        if good.size == 0:
+            assert np.isnan(medians[row])
+            assert np.isnan(stds[row])
+            continue
+        assert medians[row] == np.median(good)
+        np.testing.assert_allclose(
+            stds[row], mad_std(good), rtol=10 * float(np.finfo(dtype).eps)
+        )

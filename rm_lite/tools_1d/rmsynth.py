@@ -45,7 +45,7 @@ from rm_lite.utils.synthesis import (
     get_mask_index,
     get_rmsf_nufft,
     lambda2_to_freq,
-    measure_qu_complexity,
+    measure_sigma_add,
     rmsynth_nufft,
     sigma_add_schema,
     stokes_i_template,
@@ -481,7 +481,7 @@ def _run_rmsynth(
     sigma_add_columns = dict.fromkeys(sigma_add_schema.names(), np.nan)
     if compute_sigma_add:
         pol_scale = 1.0 if ignore_stokes_i else stokes_i_reference_flux
-        sigma_add = measure_qu_complexity(
+        sigma_add = measure_sigma_add(
             freq_arr_hz=stokes_data.freq_arr_hz,
             # Only the channels synthesis used, Q and U together
             complex_pol_arr=np.where(
@@ -491,7 +491,7 @@ def _run_rmsynth(
             frac_pol=fdf_parameters["peak_pi_fit"].item() / pol_scale,
             psi0_deg=fdf_parameters["peak_pa0_fit_deg"].item(),
             rm_radm2=fdf_parameters["peak_rm_fit"].item(),
-        ).sigma_add_p
+        )
         sigma_add_columns = {
             "sigma_add": float(sigma_add.sigma_add),
             "sigma_add_minus": float(sigma_add.sigma_add_minus),
@@ -766,7 +766,10 @@ def run_rmsynth_batch(
     )
 
     def spectra(cube: NDArray[Any] | None) -> NDArray[Any] | None:
-        return None if cube is None else np.asarray(cube)[:, :, 0].T
+        # Contiguous along each spectrum, as everything after reads it
+        return (
+            None if cube is None else np.ascontiguousarray(np.asarray(cube)[:, :, 0].T)
+        )
 
     fdf_arr = spectra(fdf_cube)
     assert fdf_arr is not None
@@ -826,7 +829,7 @@ def run_rmsynth_batch(
     if compute_sigma_add:
         # Against the dirty FDF peak, back in the Q/U units, as `run_rmsynth`
         pol_scale = ref_flux_arr if has_stokes_i else 1.0
-        sigma_add = measure_qu_complexity(
+        sigma_add = measure_sigma_add(
             freq_arr_hz=freq_arr_hz,
             # Only the channels synthesis used, Q and U together
             complex_pol_arr=np.where(flag_arr, frac_pol_arr, complex(np.nan, np.nan)),
@@ -834,7 +837,7 @@ def run_rmsynth_batch(
             frac_pol=fdf_parameters["peak_pi_fit"].to_numpy() / pol_scale,
             psi0_deg=fdf_parameters["peak_pa0_fit_deg"].to_numpy(),
             rm_radm2=fdf_parameters["peak_rm_fit"].to_numpy(),
-        ).sigma_add_p
+        )
         sigma_add_columns = {
             "sigma_add": sigma_add.sigma_add,
             "sigma_add_minus": sigma_add.sigma_add_minus,

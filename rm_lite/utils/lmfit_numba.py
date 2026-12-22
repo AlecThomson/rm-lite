@@ -69,6 +69,9 @@ def _robust_cost(
     n_param = params.size
     f_scale = settings.f_scale
     eps = np.finfo(np.float64).eps
+    ln_10 = np.log(10.0)
+    # sum(log1p(z)) as the log of a running product, taken before it overflows
+    product = 1.0
     sigma_resid = np.empty(basis.size)
     scaled_resid = np.empty(basis.size)
     jac = np.empty((basis.size, n_param))
@@ -81,12 +84,12 @@ def _robust_cost(
             for i in range(1, n_param):
                 log_x_i *= basis[chan]
                 power += params[i] * log_x_i
-            jac[chan, 0] = np.exp(np.log(10.0) * power)
+            jac[chan, 0] = np.exp(ln_10 * power)
             model = params[0] * jac[chan, 0]
             log_x_i = 1.0
             for i in range(1, n_param):
                 log_x_i *= basis[chan]
-                jac[chan, i] = model * np.log(10.0) * log_x_i
+                jac[chan, i] = model * ln_10 * log_x_i
         else:
             model, x_i = 0.0, 1.0
             for i in range(n_param):
@@ -100,7 +103,10 @@ def _robust_cost(
             rho1 = 1 / (1 + z)
             rho2 = -(rho1**2) / f_scale**2
             scale = np.sqrt(max(rho1 + 2 * rho2 * sigma_resid[chan] ** 2, eps))
-            cost += 0.5 * f_scale**2 * np.log1p(z)
+            product *= 1 + z
+            if chan % 16 == 15 or product > 1e150:
+                cost += 0.5 * f_scale**2 * np.log(product)
+                product = 1.0
             scaled_resid[chan] = sigma_resid[chan] * rho1 / scale
         else:
             scale = 1.0
@@ -108,6 +114,7 @@ def _robust_cost(
             scaled_resid[chan] = sigma_resid[chan]
         for i in range(n_param):
             jac[chan, i] *= scale / sigma_arr[chan]
+    cost += 0.5 * f_scale**2 * np.log(product)
     return _RobustCost(cost, sigma_resid, scaled_resid, jac)
 
 
@@ -169,6 +176,66 @@ def _flat_cauchy_fit(
 
 
 @numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+def _normal_equations(
+    jac: NDArray[np.float64], resid: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Column norms of `jac`, then J^T J and J^T r of its unit-norm columns.
+
+    A zero column has norm 1.
+    """
+    n_chan, n_param = jac.shape
+    hess = np.zeros((n_param, n_param))
+    grad = np.zeros(n_param)
+    for chan in range(n_chan):
+        for i in range(n_param):
+            grad[i] += jac[chan, i] * resid[chan]
+            for j in range(i + 1):
+                hess[i, j] += jac[chan, i] * jac[chan, j]
+    norm = np.sqrt(np.diag(hess))
+    norm[norm == 0] = 1.0
+    for i in range(n_param):
+        grad[i] /= norm[i]
+        for j in range(i + 1):
+            hess[i, j] /= norm[i] * norm[j]
+            hess[j, i] = hess[i, j]
+    return norm, hess, grad
+
+
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
+def _solve_normal(
+    hess: NDArray[np.float64], grad: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Solve `hess @ step = grad` by Cholesky, or with pinv where `hess` is singular.
+
+    Much faster than LAPACK on the few parameters of a Stokes I model.
+    """
+    n_param = grad.size
+    chol = np.zeros((n_param, n_param))
+    step = grad.copy()
+    for i in range(n_param):
+        for j in range(i + 1):
+            total = hess[i, j]
+            for k in range(j):
+                total -= chol[i, k] * chol[j, k]
+            if i != j:
+                chol[i, j] = total / chol[j, j]
+            elif total > 1e-12 * hess[i, i]:
+                chol[i, i] = np.sqrt(total)
+            else:
+                pinv_step: NDArray[np.float64] = np.linalg.pinv(hess) @ grad
+                return pinv_step
+    for i in range(n_param):
+        for k in range(i):
+            step[i] -= chol[i, k] * step[k]
+        step[i] /= chol[i, i]
+    for i in range(n_param - 1, -1, -1):
+        for k in range(i + 1, n_param):
+            step[i] -= chol[k, i] * step[k]
+        step[i] /= chol[i, i]
+    return step
+
+
+@numba.njit(cache=True, nogil=True, error_model="numpy")  # type: ignore[misc]
 def lm_fit(
     x_arr: NDArray[np.float64],
     stokes_i_arr: NDArray[np.float64],
@@ -222,19 +289,15 @@ def lm_fit(
     for _ in range(100):
         # Columns scaled to unit norm, as scipy's x_scale="jac": the powers of
         # log10(x) are nearly parallel over a band, and J^T J of the raw columns
-        # too ill-conditioned for pinv to keep every direction.
-        norm = np.sqrt(np.sum(current.jac**2, axis=0))
-        norm[norm == 0] = 1.0
-        jac = current.jac / norm
-        hess = jac.T @ jac
-        grad = jac.T @ current.scaled_resid
+        # too ill-conditioned to keep every direction.
+        norm, hess, grad = _normal_equations(current.jac, current.scaled_resid)
         if not np.isfinite(current.cost) or not np.all(np.isfinite(hess)):
             return LMFit(params, pcov, False)
         # Converged once a full Gauss-Newton step is under 1e-6 of the errors:
         # it lowers the cost by 0.5 dp.H.dp, and H is the inverse covariance.
         # Tested before stepping, as at the optimum no step lowers it, in
-        # floats. pinv (n_param square) rather than solve, which can raise.
-        predicted = 0.5 * grad @ np.linalg.pinv(hess) @ grad
+        # floats.
+        predicted = 0.5 * np.sum(grad * _solve_normal(hess, grad))
         if predicted <= max(0.5 * 1e-6**2 * snr_sq, 1e-15 * current.cost):
             converged = True
             break
@@ -243,7 +306,7 @@ def lm_fit(
             damped = hess + damping * np.diag(np.diag(hess))
             if not np.all(np.isfinite(damped)):
                 return LMFit(params, pcov, False)
-            trial = params - (np.linalg.pinv(damped) @ grad) / norm
+            trial = params - _solve_normal(damped, grad) / norm
             trial[0] = max(trial[0], 0.0)
             trial_cost = _robust_cost(trial, basis, stokes_i_arr, sigma_arr, settings)
             if np.isfinite(trial_cost.cost) and trial_cost.cost <= current.cost:

@@ -33,6 +33,7 @@ from rm_lite.utils.arrays import (
     complex_dtype,
     float_if_scalar,
     interp_rows,
+    nan_mad_std_rows,
     nd_to_two_d,
     real_dtype,
     two_d_to_nd,
@@ -488,14 +489,17 @@ def calc_faraday_moments(
     phi_nd = phi_arr_radm2.reshape(phi_shape)
     delta_phi = float(np.abs(phi_arr_radm2[1] - phi_arr_radm2[0]))
 
-    weight_sum = np.nansum(abs_fdf_arr, axis=axis, keepdims=True)
+    # What the sums leave out is zeroed once, faster than a nansum each
+    valid = np.isfinite(abs_fdf_arr)
+    amplitude = np.where(np.isnan(abs_fdf_arr), 0, abs_fdf_arr)
+    weight_sum = np.sum(amplitude, axis=axis, keepdims=True)
     if min_weight_fraction is not None:
         # Signed input can sum to a tiny (positive or negative) net weight in
         # noise regions, giving a finite but meaningless mom1/mom2. Mask where
         # the net weight is a small fraction of the total absolute weight, so
         # near-cancelling spectra become NaN symmetrically. No-op for |FDF|
         # input, whose weights are all positive (ratio == 1).
-        total_abs_weight = np.nansum(np.abs(abs_fdf_arr), axis=axis, keepdims=True)
+        total_abs_weight = np.sum(np.abs(amplitude), axis=axis, keepdims=True)
         safe_weight_sum = np.where(
             np.abs(weight_sum) >= min_weight_fraction * total_abs_weight,
             weight_sum,
@@ -503,26 +507,21 @@ def calc_faraday_moments(
         )
     else:
         safe_weight_sum = np.where(weight_sum > 0, weight_sum, np.nan)
-    mom1 = np.nansum(abs_fdf_arr * phi_nd, axis=axis, keepdims=True) / safe_weight_sum
+    mom1 = np.sum(amplitude * phi_nd, axis=axis, keepdims=True) / safe_weight_sum
+    lever_sq = (phi_nd - mom1) ** 2
     # Signed (debiased) amplitudes can produce a negative variance in noise
     # regions; map it to NaN rather than warn
     mom2_variance = (
-        np.nansum(abs_fdf_arr * (phi_nd - mom1) ** 2, axis=axis, keepdims=True)
-        / safe_weight_sum
+        np.sum(amplitude * lever_sq, axis=axis, keepdims=True) / safe_weight_sum
     )
     mom2 = np.sqrt(np.where(mom2_variance >= 0, mom2_variance, np.nan))
 
     # Noise terms scale with the Faraday depth summed, not the grid
-    valid = np.isfinite(abs_fdf_arr)
     n_used = np.sum(valid, axis=axis, keepdims=True)
     # Lever arms about mom1, for the mom1/mom2 errors
-    lever_sq_sum = np.nansum(
-        np.where(valid, (phi_nd - mom1) ** 2, np.nan), axis=axis, keepdims=True
-    )
-    var_dev_sq_sum = np.nansum(
-        np.where(valid, ((phi_nd - mom1) ** 2 - mom2_variance) ** 2, np.nan),
-        axis=axis,
-        keepdims=True,
+    lever_sq_sum = np.sum(np.where(valid, lever_sq, 0), axis=axis, keepdims=True)
+    var_dev_sq_sum = np.sum(
+        np.where(valid, (lever_sq - mom2_variance) ** 2, 0), axis=axis, keepdims=True
     )
 
     # Per-RMSF amplitudes sample a function the RMSF has smeared, so the sum
@@ -1779,6 +1778,62 @@ def get_fwhm_rmsf(
     )
 
 
+def nufft_over_phi(
+    lam_sq_offset_m2: NDArray[np.floating],
+    strengths: NDArray[np.complexfloating],
+    phi_arr_radm2: NDArray[np.floating],
+    isign: Literal[-1, 1],
+    nthreads: int = 0,
+) -> NDArray[np.complexfloating]:
+    """Sum `strengths * exp(isign * 2i * phi * lam_sq_offset_m2)` over channels.
+
+    An evenly spaced Faraday depth grid takes finufft's type 1 transform, about
+    twice as fast as the type 3 that any other grid needs.
+
+    Args:
+        lam_sq_offset_m2 (NDArray[np.floating]): lambda^2 from the reference, (n_chan,).
+        strengths (NDArray[np.complexfloating]): Values to sum, (n_spec, n_chan).
+        phi_arr_radm2 (NDArray[np.floating]): Faraday depths in rad/m^2, (n_phi,).
+        isign (Literal[-1, 1]): Sign of the exponent.
+        nthreads (int, optional): finufft threads, 0 for its default. Defaults to 0.
+
+    Returns:
+        NDArray[np.complexfloating]: The sums, (n_spec, n_phi), in the precision of
+            `strengths`. Good to about 1e-12 in double, and to rounding in single.
+    """
+    # Worked in double throughout: rounding the phases to single costs 1e-5
+    lam_sq_offset_m2 = lam_sq_offset_m2.astype(np.float64)
+    phi_arr_radm2 = phi_arr_radm2.astype(np.float64)
+    double_strengths = np.ascontiguousarray(strengths, dtype=np.complex128)
+    options = {
+        "eps": 1e-12 if strengths.dtype == np.complex128 else 1e-8,
+        # Rounding keeps grids of about 10,000 depths or more just short of 1e-12
+        "allow_tol_too_small": 1,
+        "showwarn": 0,
+        "isign": isign,
+        "nthreads": nthreads,
+    }
+    n_phi = phi_arr_radm2.size
+    # Type 1 counts its modes from the middle of the grid
+    mode = np.arange(n_phi) - n_phi // 2
+    d_phi = (phi_arr_radm2[-1] - phi_arr_radm2[0]) / max(n_phi - 1, 1)
+    phi_centre = phi_arr_radm2[n_phi // 2]
+    unevenness = np.abs(phi_arr_radm2 - (phi_centre + mode * d_phi))
+    if np.all(unevenness <= 1e-9 * np.abs(d_phi)):
+        ramp = np.exp(isign * 2j * phi_centre * lam_sq_offset_m2)
+        sums = finufft.nufft1d1(
+            x=2 * d_phi * lam_sq_offset_m2,
+            c=double_strengths * ramp,
+            n_modes=n_phi,
+            **options,
+        )
+    else:
+        sums = finufft.nufft1d3(
+            x=lam_sq_offset_m2, c=double_strengths, s=2 * phi_arr_radm2, **options
+        )
+    return cast("NDArray[np.complexfloating]", sums.astype(strengths.dtype, copy=False))
+
+
 def rmsynth_nufft(
     complex_pol_arr: NDArray[np.complexfloating],
     lambda_sq_arr_m2: NDArray[np.floating],
@@ -1903,18 +1958,11 @@ def rmsynth_nufft(
     del weight_cube
 
     # Do the RM-synthesis on each plane
-    # finufft must have matching dtypes, so complex64 matches float32
-    exponent = (lambda_sq_arr_m2 - lam_sq_0_m2).astype(
-        f"float{pol_cube.itemsize * 8 / 2:.0f}"
-    )
     fdf_dirty_cube = (
-        finufft.nufft1d3(
-            x=exponent,
-            c=np.ascontiguousarray(pol_cube.T),
-            s=(phi_arr_radm2 * 2).astype(exponent.dtype),
-            # As accurate as the data's precision allows
-            eps=float(np.finfo(exponent.dtype).eps),
-            allow_tol_too_small=1,
+        nufft_over_phi(
+            lambda_sq_arr_m2 - lam_sq_0_m2,
+            pol_cube.T,
+            phi_arr_radm2,
             isign=-1,
             nthreads=nthreads,
         )
@@ -2220,20 +2268,17 @@ def get_rmsf_nufft(
         scale_factor_arr = zero_nonfinite(scale_factor_arr)
 
     # Calculate the RMSF for each plane
-    # finufft must have matching dtypes, so complex64 matches float32
-    exponent = (lambda_sq_arr_m2 - lam_sq_0_m2).astype(weight_cube.dtype)
+    # Real weights make the RMSF conjugate-symmetric about zero, the middle of its
+    # grid, so one half gives the other
+    half_rmsf = nufft_over_phi(
+        lambda_sq_arr_m2 - lam_sq_0_m2,
+        weight_cube.T.astype(complex_dtype(weight_cube.dtype)),
+        phi_double_arr_radm2[phi_double_arr_radm2.size // 2 :],
+        isign=-1,
+        nthreads=nthreads,
+    )
     rmsf_cube = (
-        finufft.nufft1d3(
-            x=exponent,
-            c=np.ascontiguousarray(weight_cube.T).astype(
-                complex_dtype(weight_cube.dtype)
-            ),
-            s=(phi_double_arr_radm2[::-1] * 2).astype(exponent.dtype),
-            # As accurate as the data's precision allows
-            eps=float(np.finfo(exponent.dtype).eps),
-            allow_tol_too_small=1,
-            nthreads=nthreads,
-        )
+        np.concatenate([half_rmsf[:, :0:-1].conj(), half_rmsf], axis=1)
         * scale_factor_arr[..., None]
     ).T
 
@@ -2388,7 +2433,8 @@ def get_fdf_parameters(
     and U. Moments leave out amplitudes below `moment_threshold_snr` times the
     theoretical noise.
     """
-    fdf_2d = np.atleast_2d(fdf_arr)
+    # Contiguous, as everything below runs along Faraday depth
+    fdf_2d = np.ascontiguousarray(np.atleast_2d(fdf_arr))
     n_spec, n_phi = fdf_2d.shape
     rows = np.arange(n_spec)
     abs_fdf_arr = np.abs(fdf_2d)
@@ -2415,17 +2461,11 @@ def get_fdf_parameters(
     # ignore mean of empty slice warning
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", category=RuntimeWarning)
-        away = np.concatenate(
-            [
-                np.where(mask, fdf_2d.real, np.nan),
-                np.where(mask, fdf_2d.imag, np.nan),
-            ],
-            axis=-1,
-        )
+        # Real and imaginary parts, side by side
+        parts = fdf_2d.view(real_dtype(fdf_2d.dtype))
+        away = np.where(np.repeat(mask, 2, axis=-1), parts, np.nan)
         fdf_error_mad = np.where(
-            (mask & ~finite).any(axis=-1),
-            np.nan,
-            mad_std(away, axis=-1, ignore_nan=True),
+            (mask & ~finite).any(axis=-1), np.nan, nan_mad_std_rows(away)
         )
 
     good_chan_idx = np.isfinite(freq_arr_hz)
@@ -2619,6 +2659,47 @@ def calculate_sigma_add(
         )
 
 
+def thin_model_residuals(
+    freq_arr_hz: NDArray[np.floating],
+    complex_pol_arr: NDArray[np.complexfloating],
+    complex_pol_error: NDArray[np.complexfloating],
+    frac_pol: float | NDArray[np.floating],
+    psi0_deg: float | NDArray[np.floating],
+    rm_radm2: float | NDArray[np.floating],
+) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
+    """Q and U residuals about a Faraday-thin model, in units of their errors.
+
+    Channels lie along the last axis; the model parameters hold one value per
+    spectrum.
+    """
+    simple_model = faraday_simple_spectrum(
+        lambda_sq_arr_m2=freq_to_lambda2(freq_arr_hz),
+        frac_pol=np.expand_dims(frac_pol, -1),
+        psi0_deg=np.expand_dims(psi0_deg, -1),
+        rm_radm2=np.expand_dims(rm_radm2, -1),
+    )
+    residual_qu = complex_pol_arr - simple_model
+    with np.errstate(divide="ignore", invalid="ignore"):
+        norm_q = residual_qu.real / complex_pol_error.real
+        norm_u = residual_qu.imag / complex_pol_error.imag
+    return norm_q, norm_u
+
+
+def measure_sigma_add(
+    freq_arr_hz: NDArray[np.floating],
+    complex_pol_arr: NDArray[np.complexfloating],
+    complex_pol_error: NDArray[np.complexfloating],
+    frac_pol: float | NDArray[np.floating],
+    psi0_deg: float | NDArray[np.floating],
+    rm_radm2: float | NDArray[np.floating],
+) -> SigmaAdd:
+    """`measure_qu_complexity` of Q and U together only, its `sigma_add_p`."""
+    residuals = thin_model_residuals(
+        freq_arr_hz, complex_pol_arr, complex_pol_error, frac_pol, psi0_deg, rm_radm2
+    )
+    return calculate_sigma_add(np.concatenate(residuals, axis=-1))
+
+
 def measure_qu_complexity(
     freq_arr_hz: NDArray[np.floating],
     complex_pol_arr: NDArray[np.complexfloating],
@@ -2632,16 +2713,9 @@ def measure_qu_complexity(
     Van Eck et al. 2026 (arXiv:2601.20092) sec. 3.6.1, as in RM-Tools. Channels
     lie along the last axis; the model parameters hold one value per spectrum.
     """
-    simple_model = faraday_simple_spectrum(
-        lambda_sq_arr_m2=freq_to_lambda2(freq_arr_hz),
-        frac_pol=np.expand_dims(frac_pol, -1),
-        psi0_deg=np.expand_dims(psi0_deg, -1),
-        rm_radm2=np.expand_dims(rm_radm2, -1),
+    norm_q, norm_u = thin_model_residuals(
+        freq_arr_hz, complex_pol_arr, complex_pol_error, frac_pol, psi0_deg, rm_radm2
     )
-    residual_qu = complex_pol_arr - simple_model
-    with np.errstate(divide="ignore", invalid="ignore"):
-        norm_q = residual_qu.real / complex_pol_error.real
-        norm_u = residual_qu.imag / complex_pol_error.imag
     return StokesSigmaAdd(
         sigma_add_q=calculate_sigma_add(norm_q),
         sigma_add_u=calculate_sigma_add(norm_u),

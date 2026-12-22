@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from time import time
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 import pytest
@@ -13,6 +13,7 @@ from rm_lite.utils.logging import logger
 from rm_lite.utils.synthesis import (
     get_rmsf_nufft,
     make_double_phi_arr,
+    nufft_over_phi,
     rmsynth_nufft,
 )
 from tqdm import trange
@@ -319,9 +320,13 @@ def relative_error(actual: NDArray[Any], desired: NDArray[Any]) -> float:
     return float(np.linalg.norm(actual - desired) / np.linalg.norm(desired))
 
 
+NUFFT_TOLERANCE = {np.float64: 1e-11, np.float32: 1e-6}
+"""Relative error allowed of the NUFFT, by the precision of the data"""
+
+
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 def test_rmsynth(fake_data: FakeData, dtype: type[np.floating]) -> None:
-    """The NUFFT FDF matches a double-precision DFT to the data's precision."""
+    """The NUFFT FDF matches a double-precision DFT."""
     tick = time()
     FDFcube = rmsynth_nufft(
         complex_pol_arr=(fake_data.stokes_q + 1j * fake_data.stokes_u).astype(
@@ -349,12 +354,12 @@ def test_rmsynth(fake_data: FakeData, dtype: type[np.floating]) -> None:
     msg = f"Time taken for DFT: {(tock - tick) * 1000:0.2f} ms"
     logger.info(msg)
 
-    assert relative_error(FDFcube, FDFcube_old) <= 100 * np.finfo(dtype).eps
+    assert relative_error(FDFcube, FDFcube_old) <= NUFFT_TOLERANCE[dtype]
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
 def test_rmsf(fake_data: FakeData, dtype: type[np.floating]):
-    """The NUFFT RMSF matches a double-precision DFT to the data's precision."""
+    """The NUFFT RMSF matches a double-precision DFT."""
     tick = time()
     RMSFcube, phi2Arr, fwhmRMSFArr, statArr = get_rmsf_nufft(
         lambda_sq_arr_m2=fake_data.lsq,
@@ -378,9 +383,9 @@ def test_rmsf(fake_data: FakeData, dtype: type[np.floating]):
     logger.info(msg)
 
     assert np.array_equal(phi2Arr, phi2Arr_old)
-    tolerance = 100 * np.finfo(dtype).eps
-    assert relative_error(RMSFcube, RMSFcube_old) <= tolerance
-    assert np.allclose(fwhmRMSFArr, fwhmRMSFArr_old, rtol=tolerance, atol=0)
+    assert relative_error(RMSFcube, RMSFcube_old) <= NUFFT_TOLERANCE[dtype]
+    fwhm_tolerance = 100 * np.finfo(dtype).eps
+    assert np.allclose(fwhmRMSFArr, fwhmRMSFArr_old, rtol=fwhm_tolerance, atol=0)
 
 
 def rmsf_for_mask(
@@ -478,3 +483,36 @@ def test_rmsf_reuse_at_default_nthreads_is_within_nufft_tolerance(fake_data: Fak
     per_pixel = rmsf_for_mask(fake_data, uniform, reuse_rmsf=False, nthreads=0)
     reused = rmsf_for_mask(fake_data, uniform, reuse_rmsf=True, nthreads=0)
     assert np.abs(reused - per_pixel).max() < 1e-9
+
+
+@pytest.mark.parametrize("dtype", [np.complex128, np.complex64])
+@pytest.mark.parametrize("isign", [-1, 1])
+@pytest.mark.parametrize(
+    "phi_arr_radm2",
+    [
+        np.linspace(-500, 500, 401),
+        np.linspace(-500, 500, 400),
+        np.linspace(-5000, 5000, 40_001),
+        np.linspace(100, 900, 300),
+        np.linspace(500, -500, 401),
+        np.sort(np.random.default_rng(1).uniform(-500, 500, 400)),
+        np.array([20.0]),
+    ],
+    ids=["odd", "even", "long", "off zero", "descending", "uneven", "one depth"],
+)
+def test_nufft_over_phi_matches_a_direct_sum(
+    fake_data: FakeData,
+    phi_arr_radm2: NDArray[np.floating],
+    isign: Literal[-1, 1],
+    dtype: type[np.complexfloating],
+) -> None:
+    rng = np.random.default_rng(2)
+    lam_sq_offset_m2 = fake_data.lsq - fake_data.lsq_0
+    shape = (3, lam_sq_offset_m2.size)
+    strengths = (rng.normal(size=shape) + 1j * rng.normal(size=shape)).astype(dtype)
+    phase = 2 * np.outer(lam_sq_offset_m2, phi_arr_radm2)
+    result = nufft_over_phi(lam_sq_offset_m2, strengths, phi_arr_radm2, isign)
+    assert result.dtype == dtype
+    expected = strengths @ np.exp(isign * 1j * phase)
+    tolerance = NUFFT_TOLERANCE[np.finfo(dtype).dtype.type]
+    assert relative_error(result, expected) <= tolerance

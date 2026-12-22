@@ -245,6 +245,9 @@ def _summarise_weight(
         # quietly shift every downstream number for the per-channel path.
         return WeightSummary(np.asarray(weight_arr), True)
 
+    if isinstance(weight_arr, da.Array) and weight_arr.npartitions == 1:
+        # One chunk is quicker to work through in numpy than to build a graph for
+        weight_arr = compute(weight_arr)[0]
     # Blanks are no weight, not poison. A mosaic blanks the top of the band at
     # the field edge; summing that through would make every partially blanked
     # channel NaN, dropping it from `lam_sq_0_m2` altogether.

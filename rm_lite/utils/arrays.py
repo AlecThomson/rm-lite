@@ -52,6 +52,43 @@ def broadcast_over_channels(
     return arr_1d.reshape(arr_1d.shape[0], *([1] * (target.ndim - 1)))
 
 
+def nan_median_rows(arr: NDArray[np.floating]) -> NDArray[np.floating]:
+    """`np.nanmedian` of each row of a 2D array, vectorised over the rows.
+
+    Args:
+        arr (NDArray[np.floating]): Values, (n_row, n_value).
+
+    Returns:
+        NDArray[np.floating]: Medians, NaN for a row that is all NaN.
+    """
+    n_good = np.count_nonzero(~np.isnan(arr), axis=-1)
+    medians = np.full(arr.shape[0], np.nan, dtype=arr.dtype)
+    # Nearly every row has the same count. NaN sorts last, so the middle is where
+    # it would be without them.
+    for n in np.unique(n_good[n_good > 0]):
+        rows = n_good == n
+        # One partition and a max is several times faster than partitioning at two
+        ordered = np.partition(arr[rows], n // 2, axis=-1)
+        above = ordered[:, n // 2]
+        below = above if n % 2 else ordered[:, : n // 2].max(axis=-1)
+        medians[rows] = (below + above) / 2
+    return medians
+
+
+def nan_mad_std_rows(arr: NDArray[np.floating]) -> NDArray[np.floating]:
+    """`astropy.stats.mad_std` of each row of a 2D array, leaving NaN out.
+
+    Args:
+        arr (NDArray[np.floating]): Values, (n_row, n_value).
+
+    Returns:
+        NDArray[np.floating]: Standard deviations, NaN for a row that is all NaN.
+    """
+    deviation = np.abs(arr - nan_median_rows(arr)[:, np.newaxis])
+    # 1 / Phi^-1(3/4), the MAD to standard deviation of a Gaussian
+    return nan_median_rows(deviation) * 1.482602218505602
+
+
 def divide_quiet(numerator: da.Array, denominator: da.Array) -> da.Array:
     """Elementwise divide, quiet where the denominator is a blank NaN pixel."""
 

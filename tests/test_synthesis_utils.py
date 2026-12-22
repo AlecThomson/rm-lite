@@ -34,6 +34,7 @@ from rm_lite.utils.synthesis import (
     make_double_phi_arr,
     make_phi_arr,
     measure_qu_complexity,
+    measure_sigma_add,
     polarisation_angle_deg,
     rmsynth_nufft,
 )
@@ -1257,3 +1258,11 @@ def test_a_zero_error_gives_nan_sigma_add() -> None:
     assert np.isfinite(result.sigma_add_q.sigma_add)
     assert np.isnan(result.sigma_add_u.sigma_add)
     assert np.isnan(result.sigma_add_p.sigma_add)
+
+
+def test_measure_sigma_add_is_the_joint_one() -> None:
+    freq_arr_hz, data, error = thin_spectra(excess=0.5)
+    joint = measure_sigma_add(freq_arr_hz, data, error, 20.0, 30.0, 50.0)
+    every = measure_qu_complexity(freq_arr_hz, data, error, 20.0, 30.0, 50.0)
+    for got, expected in zip(joint, every.sigma_add_p, strict=True):
+        np.testing.assert_array_equal(got, expected)
