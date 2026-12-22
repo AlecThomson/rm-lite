@@ -49,8 +49,11 @@ a while._
 PyPI release:
 
 ```
-pip install rm-lite
+pip install "rm-lite>=0.33,<1"
 ```
+
+The upper limit skips older calendar versions, such as 2026.12.6. See
+[Versioning](https://rm-lite.readthedocs.io/en/latest/versioning.html).
 
 Current GitHub `main` commit:
 
@@ -64,7 +67,7 @@ stores on disk (`rm_lite.tools_3d.rmsynth.rmsynth_3d_from_fits`), install the
 [dafits](https://github.com/AlecThomson/da-fits):
 
 ```
-pip install "rm-lite[io]"
+pip install "rm-lite[io]>=0.33,<1"
 ```
 
 ## Usage
@@ -92,7 +95,7 @@ posted to the GitHub issues page.
 The development dependencies can be installed via `pip` from PyPI:
 
 ```bash
-pip install "rm-lite[dev]"
+pip install "rm-lite[dev]>=0.33,<1"
 ```
 
 or for a local clone:

@@ -87,3 +87,12 @@ You can see a preview with:
 ```bash
 nox -s docs -- --serve
 ```
+
+# Releasing
+
+Publish a GitHub release with a new tag, such as `v0.33.0`. The CD workflow
+uploads it to PyPI and moves the `stable` branch, which the stable docs are
+built from.
+
+Until 1.0, bump the minor number if a public name or a default changed, and the
+patch number otherwise.
