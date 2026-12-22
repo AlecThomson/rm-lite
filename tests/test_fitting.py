@@ -15,6 +15,7 @@ from astropy.stats import akaike_info_criterion_lsq
 from numpy.typing import ArrayLike
 from rm_lite.utils import fitting
 from rm_lite.utils.fitting import (
+    FitResult,
     FitStatus,
     SpectraFitOptions,
     StokesIFitOptions,
@@ -478,6 +479,40 @@ def test_static_fit_rejects_other_losses() -> None:
             error_arr,
             robust_loss="huber",  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.parametrize("fit", [static_fit, dynamic_fit])
+@pytest.mark.parametrize("weighted", [True, False])
+def test_read_only_arrays_fit_as_writable_ones(
+    fit: Callable[..., FitResult], weighted: bool
+) -> None:
+    """Read-only arrays, as polars and memory maps give, fit the same"""
+    freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr = random_spectrum(
+        np.random.default_rng(7)
+    )
+    if not weighted:
+        error_arr = np.zeros_like(error_arr)
+    args = (freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr)
+    writable = fit(*args, fit_order=3)
+    for arr in (freq_arr_hz, stokes_i_arr, error_arr):
+        arr.flags.writeable = False
+    read_only = fit(*args, fit_order=3)
+    np.testing.assert_allclose(np.asarray(read_only.popt), np.asarray(writable.popt))
+    np.testing.assert_allclose(np.asarray(read_only.pcov), np.asarray(writable.pcov))
+
+
+@pytest.mark.parametrize("weighted", [True, False])
+def test_whole_number_f_scale_fits_as_a_float(weighted: bool) -> None:
+    """`f_scale=3` gives the same fit as `f_scale=3.0`"""
+    freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr = random_spectrum(
+        np.random.default_rng(7)
+    )
+    if not weighted:
+        error_arr = np.zeros_like(error_arr)
+    args = (freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr)
+    whole, exact = static_fit(*args, f_scale=3), static_fit(*args, f_scale=3.0)
+    np.testing.assert_allclose(np.asarray(whole.popt), np.asarray(exact.popt))
+    np.testing.assert_allclose(np.asarray(whole.pcov), np.asarray(exact.pcov))
 
 
 @pytest.mark.parametrize("n_samples", [5, 30, 400])
