@@ -11,7 +11,6 @@ import dask.array as da
 import numpy as np
 import polars as pl
 from numpy.typing import NDArray
-from scipy import interpolate
 
 from rm_lite.tools_3d.rmsynth import rmsynth_3d
 from rm_lite.utils.arrays import at_precision
@@ -22,6 +21,8 @@ from rm_lite.utils.fitting import (
     StokesIFitOptions,
     coefficient_errors,
     coefficient_names,
+    flux_from_terms,
+    interp_model_flux,
     spectrum_power_law_index,
 )
 from rm_lite.utils.logging import logger
@@ -81,6 +82,8 @@ class StokesIArrays(NamedTuple):
     """Stokes I model Q/U were divided by; NaN without Stokes I"""
     stokes_i_model_error: NDArray[np.floating]
     """Stokes I model error; NaN where not computed"""
+    stokes_i_ref_flux: NDArray[np.floating]
+    """Stokes I model at the reference frequency, one per spectrum; NaN without Stokes I"""
     flag_arr: NDArray[np.bool_]
     """True for channels used"""
     complex_pol_arr: NDArray[np.complexfloating]
@@ -385,13 +388,14 @@ def _run_rmsynth(
     if not ignore_stokes_i:
         assert stokes_data.stokes_i_model_arr is not None
         assert stokes_data.freq_arr_hz.shape == stokes_data.stokes_i_model_arr.shape
-        if not all_flagged:
-            stokes_i_model = interpolate.interp1d(
-                stokes_data.freq_arr_hz[no_nan_idx],
-                stokes_data.stokes_i_model_arr[no_nan_idx],
+        if fit_result is not None:
+            stokes_i_reference_flux = float(
+                flux_from_terms(np.asarray(fit_result.popt), fit_options.fit_function)
             )
-
-            stokes_i_reference_flux = float(stokes_i_model(ref_freq_hz))
+        elif not all_flagged:
+            stokes_i_reference_flux = interp_model_flux(
+                ref_freq_hz, stokes_data.freq_arr_hz, stokes_data.stokes_i_model_arr
+            )
         else:
             logger.warning("Using mean as reference flux")
             stokes_i_reference_flux = float(np.nanmean(stokes_data.stokes_i_model_arr))
@@ -519,6 +523,7 @@ def _run_rmsynth(
         stokes_i_model_error=at_precision(
             no_model if model_error is None else np.asarray(model_error), dtype
         ),
+        stokes_i_ref_flux=at_precision(np.asarray(stokes_i_reference_flux), dtype),
         flag_arr=no_nan_idx,
         complex_pol_arr=at_precision(stokes_data.complex_pol_arr, dtype),
         complex_pol_error=at_precision(stokes_data.complex_pol_error, dtype),
@@ -876,6 +881,7 @@ def run_rmsynth_batch(
             stokes_i_model_error=at_precision(
                 no_model if model_error_arr is None else model_error_arr, dtype
             ),
+            stokes_i_ref_flux=at_precision(ref_flux_arr, dtype),
             flag_arr=flag_arr,
             complex_pol_arr=at_precision(frac_pol_arr, dtype),
             complex_pol_error=at_precision(frac_pol_error, dtype),

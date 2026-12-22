@@ -1597,3 +1597,33 @@ def test_3d_fits_the_real_rmsf_as_1d(chunked: Callable[..., da.Array]) -> None:
     assert result.fwhm_rmsf_radm2 == pytest.approx(
         float(ref.fdf_parameters["fwhm_rmsf_radm2"][0])
     )
+
+
+@pytest.mark.parametrize("fit_function", ["log", "linear"])
+def test_reference_flux_is_exact_in_a_band_gap(
+    fit_function: Literal["log", "linear"],
+) -> None:
+    """A fitted model gives its own value at a reference no channel is near, and
+    none where the fit is skipped."""
+    freq_arr_hz = np.concatenate(
+        [np.linspace(800e6, 1000e6, 60), np.linspace(1300e6, 1800e6, 60)]
+    )
+    x = freq_arr_hz / 1100e6
+    spectrum = x ** (-0.8 - np.log10(x)) if fit_function == "log" else x**2 - 3 * x + 4
+    stokes_i = np.stack([spectrum, np.zeros_like(spectrum)], axis=1)[:, np.newaxis]
+    cube = da.from_array(stokes_i, chunks=(-1, 1, 1))
+    result = rmsynth_3d(
+        0.1 * cube,
+        0.1 * cube,
+        freq_arr_hz,
+        lam_sq_0_m2=float(freq_to_lambda2(1100e6)),
+        stokes_i=cube,
+        stokes_i_error=np.full(freq_arr_hz.size, 1e-3),
+        fit_function=fit_function,
+        fit_order=2,
+        d_phi_radm2=D_PHI_RADM2,
+        phi_max_radm2=100.0,
+    )
+    ref_flux = require(result.stokes_i_ref_flux_map).compute()[0]
+    assert ref_flux[0] == pytest.approx(1.0 if fit_function == "log" else 2.0, rel=1e-4)
+    assert np.isnan(ref_flux[1])

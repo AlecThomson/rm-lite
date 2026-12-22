@@ -22,6 +22,7 @@ from rm_lite.utils.fitting import (
     dynamic_fit,
     fit_stokes_i_model,
     fit_stokes_i_spectra,
+    interp_model_flux,
     static_fit,
 )
 from rm_lite.utils.lmfit_numba import ModelSettings, _robust_cost, lm_fit
@@ -565,3 +566,15 @@ def test_model_error_option_is_checked() -> None:
     """An unknown model_error is refused"""
     with pytest.raises(ValueError, match="model_error"):
         StokesIFitOptions(model_error="bootstrap")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_interp_model_flux(step: int) -> None:
+    """A power law is exact across a gap, in either channel order; a model that
+    goes negative is interpolated linearly, and a blank one gives NaN."""
+    freq_arr_hz = np.array([0.8e9, 0.9e9, 1.4e9, 1.5e9])[::step]
+    model_arr = (freq_arr_hz / 1e9) ** -1.1
+    assert interp_model_flux(1.1e9, freq_arr_hz, model_arr) == pytest.approx(1.1**-1.1)
+    crossing = freq_arr_hz / 1e9 - 1
+    assert interp_model_flux(1.1e9, freq_arr_hz, crossing) == pytest.approx(0.1)
+    assert np.isnan(interp_model_flux(1.1e9, freq_arr_hz, np.full(4, np.nan)))
