@@ -1470,7 +1470,13 @@ def test_rmsynth_batch_drops_channels_without_stokes_i_as_1d(
     """A spectrum missing Stokes I gives its 1D results in a batch, alone or
     beside spectra with all of theirs, and so do they. Synthesis and clean."""
     full = without_stokes_i(wide_batch(), 0, gap)
-    data = Batch(full.freq_arr_hz, *(arr[rows] for arr in full[1:]))
+    data = Batch(
+        full.freq_arr_hz,
+        full.complex_pol_arr[rows],
+        full.complex_pol_error[rows],
+        full.stokes_i_arr[rows],
+        full.stokes_i_error_arr[rows],
+    )
     batch = whole_batch(data, **options)
     one_by_one = [one_spectrum(data, row, **options) for row in range(len(rows))]
     assert_frames_close(
@@ -1529,11 +1535,12 @@ def test_warns_once_of_channels_without_stokes_i(
     # Already flagged in Q/U, so not dropped for want of Stokes I
     data.complex_pol_arr[0, -5:] = np.nan
     edge = in_gap(data.freq_arr_hz, "edge").sum()
+    top_mhz = data.freq_arr_hz[~in_gap(data.freq_arr_hz, "edge")].max() / 1e6
     with caplog.at_level(logging.WARNING, logger="rm-lite"):
         one_spectrum(data, 0)
         (message,) = dropped_warnings(caplog)
         assert f"{edge - 5} of 120 channels" in message
-        assert "800.0 to 1295.2 MHz" in message
+        assert f"800.0 to {top_mhz:.1f} MHz" in message
         caplog.clear()
         whole_batch(data)
         (message,) = dropped_warnings(caplog)

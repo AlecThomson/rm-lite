@@ -698,13 +698,16 @@ def _record_fit(
     x_arr = spectra.freq_arr_hz / spectra.ref_freq_hz[spec]
     model = _eval_model(popt, x_arr, options.model)
     floor = _noise_floor(spectra.err_rows[spec], options.model_floor_sigma)
-    # The whole model divides Q/U, including channels Stokes I had flagged and
-    # Q/U did not, so all of it has to be usable
-    if not _model_is_usable(model, floor):
+    # Q/U without Stokes I are dropped, so the model divides only these channels
+    used = np.isfinite(spectra.i_rows[spec]) & np.isfinite(spectra.err_rows[spec])
+    if not _model_is_usable(model[used], floor):
         fit.status[spec] = FitStatus.UNUSABLE
         return
     fit.status[spec] = FitStatus.FITTED
-    fit.model[spec] = model
+    # On the others it can run away, past what the data's precision holds
+    limits = np.finfo(np.float32)
+    in_range = (np.abs(model) > limits.tiny) & (np.abs(model) <= limits.max)
+    fit.model[spec] = np.where(in_range, model, np.nan)
     fit.alpha[spec] = _spectral_index(
         model.reshape(1, -1), spectra.freq_arr_hz, spectra.ref_freq_hz[spec]
     )[0]
@@ -1344,18 +1347,26 @@ def fit_stokes_cube(
     )
 
 
-def field_spectral_index(
-    stokes_i: da.Array,
-    stokes_i_error: NDArray[np.floating] | da.Array | None,
-    freq_arr_hz: NDArray[np.floating],
-    fit_options: StokesIFitOptions,
-) -> float:
-    """Power-law index of the field's mean Stokes I spectrum.
+class FieldSpectrum(NamedTuple):
+    """The mean Stokes I of a field in each channel, (n_freq,)"""
 
-    One pass over the cube: each channel is averaged over the pixels that have
-    it, and the errors are carried in quadrature. 0 if the fit gives nothing.
+    mean: NDArray[np.floating]
+    """Mean Stokes I, NaN where no pixel has it"""
+    error: NDArray[np.floating]
+    """Its error; zeros if none was given"""
+
+
+def field_spectrum(
+    stokes_i: da.Array, stokes_i_error: NDArray[np.floating] | da.Array | None
+) -> FieldSpectrum:
+    """The field's mean Stokes I spectrum, in one pass over the cube.
+
+    Each channel is averaged over the pixels that have it and its error, and the
+    errors are carried in quadrature.
     """
     finite = da.isfinite(stokes_i)
+    if stokes_i_error is not None:
+        finite &= finite_error(stokes_i_error)
     total = da.sum(da.where(finite, stokes_i, 0.0), axis=(1, 2))
     count = da.sum(finite, axis=(1, 2))
     variance: da.Array | NDArray[np.floating] | None = None
@@ -1373,7 +1384,40 @@ def field_spectral_index(
             error = np.asarray(stokes_i_error, dtype=np.float64) / np.sqrt(count)
         else:
             error = np.zeros_like(mean)
-    alpha = spectrum_power_law_index(freq_arr_hz, mean, error, fit_options)
+    return FieldSpectrum(mean, error)
+
+
+def finite_error(
+    stokes_i_error: NDArray[np.floating] | da.Array,
+) -> NDArray[np.bool_] | da.Array:
+    """Where a (n_freq,) or (n_freq, ny, nx) error is finite, to broadcast
+    against a cube."""
+    finite = np.isfinite(stokes_i_error)
+    if finite.ndim == 1:
+        finite = finite[:, np.newaxis, np.newaxis]
+    return cast("NDArray[np.bool_] | da.Array", finite)
+
+
+def field_spectral_index(
+    stokes_i: da.Array,
+    stokes_i_error: NDArray[np.floating] | da.Array | None,
+    freq_arr_hz: NDArray[np.floating],
+    fit_options: StokesIFitOptions,
+) -> float:
+    """`index_of_field_spectrum` of a cube's `field_spectrum`."""
+    return index_of_field_spectrum(
+        field_spectrum(stokes_i, stokes_i_error), freq_arr_hz, fit_options
+    )
+
+
+def index_of_field_spectrum(
+    field: FieldSpectrum,
+    freq_arr_hz: NDArray[np.floating],
+    fit_options: StokesIFitOptions,
+) -> float:
+    """Power-law index of a field's mean Stokes I spectrum. 0 if the fit gives
+    nothing."""
+    alpha = spectrum_power_law_index(freq_arr_hz, field.mean, field.error, fit_options)
     if not np.isfinite(alpha):
         logger.warning("The field's Stokes I gave no spectral index; using alpha=0.")
         return 0.0
@@ -1707,6 +1751,8 @@ def _fit_stokes_i_block(
                     fit_options,
                 )
     out[planes.model] = fit.model.T.reshape(n_freq, cy, cx)
+    if planes.model_error is not None:
+        out[planes.model_error][np.isnan(out[planes.model])] = np.nan
     out[planes.alpha] = fit.alpha.reshape(cy, cx)
     out[planes.order] = fit.order.reshape(cy, cx)
     out[planes.coeff] = fit.coeff.T.reshape(-1, cy, cx)
@@ -1735,7 +1781,7 @@ def ref_flux_from_block(
     for y in range(cy):
         for x in range(cx):
             spec = model_block[:, y, x]
-            if np.isfinite(spec).all():
+            if np.isfinite(spec).any():
                 ref_flux[y, x] = interp_model_flux(
                     ref_freq_for_pixel(ref_freq_hz, y, x), freq_arr_hz, spec
                 )
@@ -1747,18 +1793,23 @@ def alpha_from_model_block(
     freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: RefFreqHz,
 ) -> NDArray[np.floating]:
-    """Spectral index at the reference frequency from a supplied model; NaN where
-    the model is not finite.
+    """Spectral index at the reference frequency from a supplied model's finite
+    channels; NaN with fewer than two.
     """
     _, cy, cx = model_block.shape
     alpha = np.full((cy, cx), np.nan, dtype=np.float64)
     for y in range(cy):
         for x in range(cx):
             spec = model_block[:, y, x]
-            if not np.isfinite(spec).all():
+            good = np.isfinite(spec)
+            if good.sum() < 2:
                 continue
             value = float(
-                _alpha_at_ref(spec, freq_arr_hz, ref_freq_for_pixel(ref_freq_hz, y, x))
+                _alpha_at_ref(
+                    spec[good],
+                    freq_arr_hz[good],
+                    ref_freq_for_pixel(ref_freq_hz, y, x),
+                )
             )
             alpha[y, x] = value if np.isfinite(value) else 0.0
     return alpha

@@ -40,6 +40,7 @@ from rm_lite.utils.synthesis import (
     compute_rmsynth_params,
     compute_theoretical_noise,
     create_fractional_spectra,
+    drop_channels_without_stokes_i,
     frame_with_schema,
     get_fdf_parameters,
     get_mask_index,
@@ -187,6 +188,28 @@ def _spectrum_alpha(
     return alpha if np.isfinite(alpha) else 0.0
 
 
+def _warn_of_dropped_channels(
+    dropped: NDArray[np.bool_], has_qu: NDArray[np.bool_], freq_arr_hz: NDArray[Any]
+) -> None:
+    """Warn once of the Q/U channels one spectrum, or a batch, lost to Stokes I."""
+    if not dropped.any():
+        return
+    if dropped.ndim == 1:
+        left = freq_arr_hz[has_qu & ~dropped] / 1e6
+        band = f"{left.min():.1f} to {left.max():.1f} MHz" if left.size else "nothing"
+        logger.warning(
+            f"Dropped {dropped.sum()} of {has_qu.sum()} channels with Q/U but without "
+            f"finite Stokes I and error, leaving {band}."
+        )
+        return
+    n_dropped = dropped.sum(axis=1)
+    logger.warning(
+        f"{(n_dropped > 0).sum()} of {n_dropped.size} spectra have channels with Q/U "
+        "but without finite Stokes I and error, which were dropped: at most "
+        f"{n_dropped.max()} of {freq_arr_hz.size} channels from one."
+    )
+
+
 def run_rmsynth(
     freq_arr_hz: NDArray[np.floating],
     complex_pol_arr: NDArray[np.complexfloating],
@@ -218,17 +241,22 @@ def run_rmsynth(
 ) -> RMSynth1DResults:
     """Run RM-synthesis on one spectrum.
 
+    Q/U channels without finite Stokes I and error, or a finite supplied model,
+    are dropped with a warning: the results are as if they were never given, on the
+    Faraday depths of the whole axis.
+
     Args:
         freq_arr_hz (NDArray[np.floating]): Frequencies in Hz.
         complex_pol_arr (NDArray[np.complexfloating]): Q + iU. Its dtype sets
             the precision: complex64 gives float32 tables and arrays.
         complex_pol_error (NDArray[np.complexfloating]): Q + iU errors.
-        stokes_i_arr (NDArray[np.floating] | None, optional): Stokes I.
-            Defaults to None.
+        stokes_i_arr (NDArray[np.floating] | None, optional): Stokes I, to fit.
+            Channels without it are dropped. Defaults to None.
         stokes_i_error_arr (NDArray[np.floating] | None, optional): Stokes I
             errors. Defaults to None.
         stokes_i_model_arr (NDArray[np.floating] | None, optional): Stokes I
-            model, used in place of a fit. Defaults to None.
+            model, used in place of a fit on every channel where it is finite.
+            Defaults to None.
         stokes_i_model_error (NDArray[np.floating] | None, optional): Error on
             the supplied model. Defaults to None.
         phi_max_radm2 (float | None, optional): Maximum Faraday depth. Defaults to None.
@@ -343,6 +371,22 @@ def _run_rmsynth(
         RMSynth1DResults: See `run_rmsynth`.
     """
 
+    channel_mask = np.ones(stokes_data.freq_arr_hz.shape, dtype=bool)
+    if not ignore_stokes_i:
+        # First, so that everything below follows the channels that are left
+        has_qu = get_mask_index(stokes_data)
+        channels = drop_channels_without_stokes_i(stokes_data)
+        _warn_of_dropped_channels(channels.dropped, has_qu, stokes_data.freq_arr_hz)
+        if (
+            stokes_data.stokes_i_model_arr is None
+            and has_qu.any()
+            and (channels.dropped == has_qu).all()
+        ):
+            msg = "All channels have been masked!"
+            raise ValueError(msg)
+        stokes_data = stokes_data._replace(complex_pol_arr=channels.complex_pol_arr)
+        channel_mask = channels.counted
+
     weighting = (
         fdf_options.stokes_i_weighting
         if not ignore_stokes_i and fdf_options.weight_type in get_args(NoiseWeightType)
@@ -426,11 +470,11 @@ def _run_rmsynth(
 
     # Calculate the Rotation Measure Spread Function
     rmsf_result = get_rmsf_nufft(
-        lambda_sq_arr_m2=rmsynth_params.lambda_sq_arr_m2,
+        lambda_sq_arr_m2=rmsynth_params.lambda_sq_arr_m2[channel_mask],
         phi_arr_radm2=rmsynth_params.phi_arr_radm2,
-        weight_arr=rmsynth_params.weight_arr,
+        weight_arr=rmsynth_params.weight_arr[channel_mask],
         lam_sq_0_m2=rmsynth_params.lam_sq_0_m2,
-        mask_arr=~no_nan_idx,
+        mask_arr=~no_nan_idx[channel_mask],
         do_fit_rmsf=fdf_options.do_fit_rmsf,
         do_fit_rmsf_real=fdf_options.do_fit_rmsf_real,
         rmsf_fitting_size=fdf_options.rmsf_fitting_size,
@@ -473,6 +517,7 @@ def _run_rmsynth(
         theoretical_noise=theoretical_noise,
         fit_function=fit_options.fit_function,
         moment_threshold_snr=moment_threshold_snr,
+        channel_mask=channel_mask,
     )
     # The dirty FDF peak is the least-squares Faraday-thin fit to the Q/U data,
     # so it is the model sigma_add measures excess scatter against. Raw, not
@@ -622,17 +667,21 @@ def run_rmsynth_batch(
     "per_pixel": each spectrum's own, so each row is what `run_rmsynth` gives
     that spectrum, whatever else is in the batch.
 
+    As in `run_rmsynth`, each spectrum's Q/U channels without finite Stokes I and
+    error, or a finite supplied model, are dropped, with one warning for the batch.
+
     Args:
         freq_arr_hz (NDArray[np.floating]): Frequencies in Hz, (n_chan,).
         complex_pol_arr (NDArray[np.complexfloating]): Q + iU, (n_spec, n_chan).
         complex_pol_error (NDArray[np.complexfloating]): Q + iU errors,
             (n_spec, n_chan) or (n_chan,).
-        stokes_i_arr (NDArray[np.floating] | None, optional): Stokes I,
-            (n_spec, n_chan). Defaults to None.
+        stokes_i_arr (NDArray[np.floating] | None, optional): Stokes I, to fit,
+            (n_spec, n_chan). Channels without it are dropped. Defaults to None.
         stokes_i_error_arr (NDArray[np.floating] | None, optional): Stokes I
             errors, (n_spec, n_chan) or (n_chan,). Defaults to None.
         stokes_i_model_arr (NDArray[np.floating] | None, optional): Stokes I
-            model, (n_spec, n_chan). Defaults to None.
+            model, (n_spec, n_chan), used in place of a fit on every channel where
+            it is finite. Defaults to None.
         stokes_i_model_error (NDArray[np.floating] | None, optional): Error on
             `stokes_i_model_arr`, (n_spec, n_chan) or (n_chan,). Defaults to None.
         spectrum_ids (Sequence[Any] | NDArray[Any] | None, optional): Values for
@@ -666,7 +715,21 @@ def run_rmsynth_batch(
             "Stokes I errors not provided. No fractional polarization will be calculated."
         )
         stokes_i_arr = None
+    if stokes_i_model_arr is not None:
+        # The model is used in its place, as in 1D
+        stokes_i_arr = None
     has_stokes_i = stokes_i_arr is not None or stokes_i_model_arr is not None
+    given = StokesData(
+        complex_pol_arr=complex_pol_arr,
+        complex_pol_error=complex_pol_error,
+        freq_arr_hz=freq_arr_hz,
+        stokes_i_arr=stokes_i_arr,
+        stokes_i_error_arr=stokes_i_error_arr,
+        stokes_i_model_arr=stokes_i_model_arr,
+    )
+    channels = drop_channels_without_stokes_i(given)
+    _warn_of_dropped_channels(channels.dropped, get_mask_index(given), freq_arr_hz)
+    complex_pol_arr = channels.complex_pol_arr
     qu_flagged = ~(np.isfinite(complex_pol_arr) & np.isfinite(complex_pol_error))
     if stokes_i_arr is not None:
         # As 1D, Stokes I is fitted on the channels Q and U have
@@ -680,7 +743,10 @@ def run_rmsynth_batch(
     # A flagged channel has no weight, as in 1D, so a shared reference skips it
     weight_arr = np.where(qu_flagged, 0, weight_arr).astype(real_dtype)
     shared_error = bool((weight_arr == weight_arr[:1]).all())
-    differently_flagged = bool((qu_flagged != qu_flagged[:1]).any())
+    differently_flagged = bool(
+        (qu_flagged != qu_flagged[:1]).any()
+        or (channels.counted != channels.counted[:1]).any()
+    )
     with np.errstate(invalid="ignore"):
         weight_shape = weight_arr / np.sum(weight_arr, axis=1, keepdims=True)
     proportional_weights = bool(
@@ -802,10 +868,6 @@ def run_rmsynth_batch(
             complex_pol_arr.imag, complex_pol_error.imag, model_arr, division_error
         )
         frac_pol_arr, frac_pol_error = q_frac + 1j * u_frac, q_error + 1j * u_error
-        if stokes_i_arr is not None and stokes_i_error_arr is not None:
-            flag_arr &= np.isfinite(stokes_i_arr) & np.isfinite(
-                np.broadcast_to(stokes_i_error_arr, (n_spec, n_chan))
-            )
 
     fdf_parameters = get_fdf_parameters(
         fdf_arr=fdf_arr,
@@ -819,6 +881,7 @@ def run_rmsynth_batch(
         theoretical_noise=theoretical_noise,
         fit_function=fit_function,
         moment_threshold_snr=moment_threshold_snr,
+        channel_mask=channels.counted,
     )
     sigma_add_columns: dict[str, Any] = dict.fromkeys(
         sigma_add_schema.names(), np.full(n_spec, np.nan)

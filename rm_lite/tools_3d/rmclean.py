@@ -18,7 +18,11 @@ from rm_lite.tools_3d.rmsynth import (
     RMSynth3DResults,
     rmsf_block_for_clean,
 )
-from rm_lite.utils.arrays import format_scalar_or_map, real_dtype
+from rm_lite.utils.arrays import (
+    broadcast_over_channels,
+    format_scalar_or_map,
+    real_dtype,
+)
 from rm_lite.utils.clean import (
     MultiscaleOptions,
     RMCleanOptions,
@@ -127,13 +131,15 @@ def faraday_maps_on_block(
 ) -> NDArray[np.floating]:
     """Every moment and peak map for one block, stacked, at `clean_block`'s precision.
 
-    `per_pixel_fields` names the trailing block arguments, each a map.
+    `per_pixel_fields` names the trailing block arguments, each a map, or for
+    `lambda_sq_arr_m2` a cube.
     """
     values: dict[str, Any] = {
         "fwhm_rmsf_radm2": fwhm_rmsf_radm2,
         "fdf_noise": fdf_noise,
         "moment_threshold": moment_threshold,
         "lam_sq_0_m2": lam_sq_0_m2,
+        "lambda_sq_arr_m2": lambda_sq_arr_m2,
     }
     values.update(zip(per_pixel_fields, per_pixel_blocks, strict=False))
 
@@ -151,7 +157,7 @@ def faraday_maps_on_block(
         fwhm_rmsf_radm2=values["fwhm_rmsf_radm2"],
         fdf_error=values["fdf_noise"],
         lam_sq_0_m2=values["lam_sq_0_m2"],
-        lambda_sq_arr_m2=lambda_sq_arr_m2,
+        lambda_sq_arr_m2=values["lambda_sq_arr_m2"],
     )
     spatial_shape = clean_block.shape[1:]
     dtype = real_dtype(clean_block.dtype)
@@ -169,7 +175,7 @@ def faraday_maps(
     fwhm_rmsf_radm2: float | NDArray[np.floating] | da.Array,
     fdf_units: FDFUnits,
     lam_sq_0_m2: float | NDArray[np.floating] | da.Array,
-    lambda_sq_arr_m2: NDArray[np.floating] | None,
+    lambda_sq_arr_m2: NDArray[np.floating] | da.Array | None,
     fdf_noise: float | NDArray[np.floating] | da.Array | None,
     moment_threshold: float | NDArray[np.floating] | da.Array | None,
 ) -> dict[str, da.Array]:
@@ -194,6 +200,12 @@ def faraday_maps(
     }
     for field in per_pixel:
         scalars[field] = None
+    if lambda_sq_arr_m2 is not None and lambda_sq_arr_m2.ndim == 3:
+        # Each pixel's own channels, whole along frequency
+        per_pixel["lambda_sq_arr_m2"] = da.asarray(lambda_sq_arr_m2).rechunk(
+            (-1, *clean.chunks[1:])
+        )
+        lambda_sq_arr_m2 = None
 
     stacked = da.map_blocks(
         faraday_maps_on_block,
@@ -453,7 +465,7 @@ def run_rmclean(
     moment_threshold: float | NDArray[np.floating] | da.Array | None = None,
     fdf_noise: float | NDArray[np.floating] | da.Array | None = None,
     lam_sq_0_m2: float | NDArray[np.floating] | da.Array | None = None,
-    lambda_sq_arr_m2: NDArray[np.floating] | None = None,
+    lambda_sq_arr_m2: NDArray[np.floating] | da.Array | None = None,
     per_pixel_rmsf: PerPixelRMSF | None = None,
     log_level: int = logging.ERROR,
     multiscale: bool = False,
@@ -497,8 +509,10 @@ def run_rmclean(
         lam_sq_0_m2 (float | NDArray[np.floating] | da.Array | None, optional):
             Reference lambda^2, scalar or map, for the intrinsic angle.
             Defaults to None.
-        lambda_sq_arr_m2 (NDArray[np.floating] | None, optional): Channel lambda^2
-            in m^2, for the intrinsic angle error. Defaults to None.
+        lambda_sq_arr_m2 (NDArray[np.floating] | da.Array | None, optional):
+            Channel lambda^2 in m^2, for the intrinsic angle error: (n_freq,), or
+            (n_freq, ny, nx) with NaN for the channels a pixel did not use.
+            Defaults to None.
         per_pixel_rmsf (PerPixelRMSF | None, optional): Build each block's RMSF in
             its CLEAN task, in place of a cube `rmsf`. Defaults to None.
         log_level (int, optional): `rm_lite` log level while chunks run. Per-pixel
@@ -678,6 +692,16 @@ def run_rmclean_from_synth(
     Returns:
         RMClean3DResults: Lazy clean, model and residual cubes, and the maps.
     """
+    lambda_sq_arr_m2: NDArray[np.floating] | da.Array = (
+        rm_synth_3d_results.lambda_sq_arr_m2
+    )
+    channels_used = rm_synth_3d_results.channels_used
+    if channels_used is not None:
+        lambda_sq_arr_m2 = np.where(
+            channels_used,
+            broadcast_over_channels(lambda_sq_arr_m2, channels_used),
+            np.nan,
+        )
     fdf_error_noise = rm_synth_3d_results.theoretical_noise.fdf_error_noise
     mask = auto_mask * fdf_error_noise
     threshold = auto_threshold * fdf_error_noise
@@ -707,7 +731,7 @@ def run_rmclean_from_synth(
         moment_threshold=moment_threshold,
         fdf_noise=fdf_error_noise,
         lam_sq_0_m2=rm_synth_3d_results.lam_sq_0_map,
-        lambda_sq_arr_m2=rm_synth_3d_results.lambda_sq_arr_m2,
+        lambda_sq_arr_m2=lambda_sq_arr_m2,
         log_level=log_level,
         multiscale=multiscale,
         multiscale_scales=multiscale_scales,

@@ -507,14 +507,11 @@ def test_blank_stokes_i_blanks_the_fdf(chunked: Callable[..., da.Array]):
     assert_only_blanked(result, [(0, 2), (1, 3)])
 
 
-def test_model_must_be_usable_outside_the_fitted_channels(
+def test_model_need_not_be_usable_where_stokes_i_is_missing(
     chunked: Callable[..., da.Array],
 ) -> None:
-    """Stokes I flagging does not excuse a model from the channels Q/U kept.
-
-    The whole model divides Q/U, so a fit run over half a band and extrapolated
-    through zero across the other half is rejected, not divided by.
-    """
+    """Q/U without Stokes I are dropped, so a fit over half a band that would go
+    through zero across the other half still divides its own half."""
     q, u, i_obs, err, freq = cube_with_faint_pixels([])
     half = freq.size // 2
     i_obs[half:, 1, 2] = np.nan
@@ -531,9 +528,30 @@ def test_model_must_be_usable_outside_the_fitted_channels(
         d_phi_radm2=D_PHI_RADM2,
         weight_type="uniform",
         phi_max_radm2=200.0,
+        lam_sq_0_m2="per_pixel",
     )
-    assert_only_blanked(result, [(1, 2)])
-    assert np.isnan(require(result.stokes_i_model_order_map).compute()[1, 2])
+    assert_only_blanked(result, [])
+    model = require(result.stokes_i_model_cube).compute()[:, 1, 2]
+    assert (model[:half] > 0).all()
+    assert (model[half:] < 0).any()
+    one = run_rmsynth(
+        freq[:half],
+        (q + 1j * u)[:half, 1, 2],
+        np.full(half, 1.0 + 1.0j),
+        i_obs[:half, 1, 2],
+        err[:half, 1, 2],
+        fit_order=3,
+        fit_function="linear",
+        d_phi_radm2=D_PHI_RADM2,
+        weight_type="uniform",
+        phi_max_radm2=200.0,
+    )
+    np.testing.assert_allclose(
+        result.fdf_dirty_cube.compute()[:, 1, 2],
+        one.fdf_arrs.fdf_dirty_complex_arr,
+        rtol=1e-6,
+        atol=1e-9,
+    )
 
 
 def runaway_stokes_i_pixel() -> tuple[
@@ -587,8 +605,11 @@ def test_runaway_fit_is_rejected_before_it_overflows_float32() -> None:
     assert not model_is_usable(model, floor)
 
 
-def test_runaway_fit_blanks_only_its_pixel(chunked: Callable[..., da.Array]) -> None:
-    """The runaway pixel is blanked, end to end, and its neighbour is kept."""
+def test_runaway_fit_does_not_overflow_where_it_is_unused(
+    chunked: Callable[..., da.Array],
+) -> None:
+    """A fit that runs away outside the channels with Stokes I is used on those,
+    and its model is blank, not inf, where single precision cannot hold it."""
     freq_arr_hz, i_spec, err, _ = runaway_stokes_i_pixel()
     n_freq = freq_arr_hz.size
     lambda_sq_arr_m2 = freq_to_lambda2(freq_arr_hz)
@@ -608,8 +629,8 @@ def test_runaway_fit_blanks_only_its_pixel(chunked: Callable[..., da.Array]) -> 
         u[:, 0, i] = 0.05 * clean_i * np.sin(angle)
 
     result = rmsynth_3d(
-        chunked(q, 1, 2),
-        chunked(u, 1, 2),
+        chunked(q.astype(np.float32), 1, 2),
+        chunked(u.astype(np.float32), 1, 2),
         freq_arr_hz,
         stokes_i=chunked(stokes_i, 1, 2),
         stokes_i_error=chunked(stokes_i_err, 1, 2),
@@ -622,10 +643,17 @@ def test_runaway_fit_blanks_only_its_pixel(chunked: Callable[..., da.Array]) -> 
         phi_max_radm2=200.0,
         weight_type="uniform",
     )
-    assert_only_blanked(result, [(0, 1)])
-    ref_flux = require(result.stokes_i_ref_flux_map).compute()
-    assert np.isnan(ref_flux[0, 1])
-    fdf = result.fdf_dirty_cube.compute()
+    fdf, model, ref_flux = dask.compute(
+        result.fdf_dirty_cube,
+        require(result.stokes_i_model_cube),
+        require(result.stokes_i_ref_flux_map),
+    )
+    has_stokes_i = np.isfinite(i_spec)
+    assert np.isfinite(fdf).all()
+    assert np.isfinite(ref_flux).all()
+    assert np.isfinite(model[has_stokes_i, 0, 1]).all()
+    assert np.isnan(model[~has_stokes_i, 0, 1]).any()
+    assert not np.isinf(model).any()
     peaks = calc_faraday_peaks(fdf, result.phi_arr_radm2, result.fwhm_rmsf_radm2)
     assert np.isfinite(peaks.peak_pi[0, 0])
 
