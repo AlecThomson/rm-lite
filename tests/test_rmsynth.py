@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from importlib import resources
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -14,7 +15,12 @@ from rm_lite.tools_1d.rmclean import (
     run_rmclean_from_synth,
     run_rmclean_from_synth_batch,
 )
-from rm_lite.tools_1d.rmsynth import RMSynth1DResults, run_rmsynth, run_rmsynth_batch
+from rm_lite.tools_1d.rmsynth import (
+    RMSynth1DBatchResults,
+    RMSynth1DResults,
+    run_rmsynth,
+    run_rmsynth_batch,
+)
 from rm_lite.utils import clean as clean_mod
 from rm_lite.utils.fitting import power_law
 from rm_lite.utils.logging import logger
@@ -1306,3 +1312,289 @@ def test_reference_flux_is_exact_in_a_band_gap(
         assert row["peak_pi_fit_debias"] / row["frac_pol"] == pytest.approx(
             ref_flux, rel=1e-6
         )
+
+
+# Channels without Stokes I, by where the gap falls in the band
+GAPS_HZ = {"edge": (1300e6, np.inf), "mid_band": (1100e6, 1400e6)}
+# The same Faraday depths whichever channels are used, for exact comparison
+PHI_GRID: dict[str, Any] = {"phi_max_radm2": 1000.0, "d_phi_radm2": 3.0}
+
+
+def wide_batch() -> Batch:
+    """Three sources over 125 channels, 800 to 1800 MHz, the first at 30 rad/m^2."""
+    rng = np.random.default_rng(125)
+    freq_arr_hz = np.linspace(800e6, 1800e6, 125)
+    rm = np.array([[30.0], [-75.0], [140.0]])
+    alpha = np.array([[-0.8], [-0.3], [-1.1]])
+    stokes_i = (freq_arr_hz / 1.1e9) ** alpha
+    sigma = 0.01
+    complex_pol = 0.1 * stokes_i * np.exp(2j * rm * freq_to_lambda2(freq_arr_hz))
+    noise = rng.normal(0, sigma, size=(3, *complex_pol.shape))
+    return Batch(
+        freq_arr_hz=freq_arr_hz,
+        complex_pol_arr=complex_pol + noise[0] + 1j * noise[1],
+        complex_pol_error=np.full(complex_pol.shape, sigma * (1 + 1j)),
+        stokes_i_arr=stokes_i + noise[2],
+        stokes_i_error_arr=np.full(stokes_i.shape, sigma),
+    )
+
+
+def in_gap(freq_arr_hz: NDArray[np.floating], gap: str) -> NDArray[np.bool_]:
+    low, high = GAPS_HZ[gap]
+    return (freq_arr_hz > low) & (freq_arr_hz < high)
+
+
+def without_stokes_i(data: Batch, row: int, gap: str, blank: str = "both") -> Batch:
+    """The batch with one spectrum's Stokes I, its error or both blank in the gap."""
+    missing = in_gap(data.freq_arr_hz, gap)
+    stokes_i, error = data.stokes_i_arr.copy(), data.stokes_i_error_arr.copy()
+    if blank != "error":
+        stokes_i[row, missing] = np.nan
+    if blank != "stokes_i":
+        error[row, missing] = np.nan
+    return data._replace(stokes_i_arr=stokes_i, stokes_i_error_arr=error)
+
+
+def one_spectrum(
+    data: Batch, row: int, keep: NDArray[np.bool_] | None = None, **kwargs: Any
+) -> RMSynth1DResults:
+    """`run_rmsynth` on one row, with only the channels in `keep` if given."""
+    chan = slice(None) if keep is None else keep
+    return run_rmsynth(
+        data.freq_arr_hz[chan],
+        data.complex_pol_arr[row, chan],
+        data.complex_pol_error[row, chan],
+        stokes_i_arr=data.stokes_i_arr[row, chan],
+        stokes_i_error_arr=data.stokes_i_error_arr[row, chan],
+        **(PHI_GRID | kwargs),
+    )
+
+
+def whole_batch(data: Batch, **kwargs: Any) -> RMSynth1DBatchResults:
+    return run_rmsynth_batch(
+        data.freq_arr_hz,
+        data.complex_pol_arr,
+        data.complex_pol_error,
+        stokes_i_arr=data.stokes_i_arr,
+        stokes_i_error_arr=data.stokes_i_error_arr,
+        **(PHI_GRID | kwargs),
+    )
+
+
+@pytest.mark.parametrize("gap", list(GAPS_HZ))
+@pytest.mark.parametrize("blank", ["stokes_i", "error", "both"])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"do_fit_rmsf": True},
+        {"stokes_i_weighting": "per_pixel"},
+        {"weight_type": "uniform"},
+        {"weight_type": "briggs", "robust": 0.0},
+        {"model_error": "linear"},
+    ],
+    ids=lambda options: "-".join(map(str, options.values())) or "defaults",
+)
+def test_channels_without_stokes_i_are_as_if_removed(
+    gap: str, blank: str, options: dict[str, Any]
+) -> None:
+    """Every parameter, of the synthesis and the clean, is what the spectrum gives
+    with those channels taken out before the call."""
+    data = without_stokes_i(wide_batch(), 0, gap, blank)
+    keep = ~in_gap(data.freq_arr_hz, gap)
+    dropped = one_spectrum(data, 0, **options)
+    removed = one_spectrum(data, 0, keep, **options)
+    assert_frames_close(dropped.fdf_parameters, removed.fdf_parameters)
+    assert_frames_close(dropped.stokes_i_terms, removed.stokes_i_terms)
+    assert dropped.fdf_parameters["n_channels"].item() == keep.sum()
+    np.testing.assert_array_equal(dropped.stokes_i_arrs.flag_arr, keep)
+    np.testing.assert_allclose(
+        dropped.rmsf_arrs.rmsf_complex_arr,
+        removed.rmsf_arrs.rmsf_complex_arr,
+        atol=1e-9,
+    )
+    assert_frames_close(
+        run_rmclean_from_synth(dropped).fdf_parameters,
+        run_rmclean_from_synth(removed).fdf_parameters,
+    )
+
+
+def test_channels_without_stokes_i_on_the_default_faraday_depths() -> None:
+    """The Faraday depths follow the frequency axis given, so here they differ
+    from the shorter axis's. The results still agree."""
+    data = without_stokes_i(wide_batch(), 0, "edge")
+    keep = ~in_gap(data.freq_arr_hz, "edge")
+    default: dict[str, Any] = {"phi_max_radm2": None, "d_phi_radm2": None}
+    dropped = one_spectrum(data, 0, **default).fdf_parameters
+    removed = one_spectrum(data, 0, keep, **default).fdf_parameters
+    for name in ("lam_sq_0_m2", "ref_freq_hz", "fwhm_rmsf_radm2"):
+        assert dropped[name].item() == pytest.approx(removed[name].item(), rel=1e-9)
+    rm_error = removed["peak_rm_fit_error"].item()
+    assert dropped["peak_rm_fit_error"].item() == pytest.approx(rm_error, rel=1e-2)
+    assert dropped["peak_rm_fit"].item() == pytest.approx(
+        removed["peak_rm_fit"].item(), abs=0.1 * rm_error
+    )
+    assert dropped["ref_freq_hz"].item() < 1000e6
+
+
+def test_channels_without_stokes_i_and_channels_without_qu() -> None:
+    """Only channels with Q/U and Stokes I count, whichever the others lack."""
+    data = without_stokes_i(wide_batch(), 0, "edge")
+    data.complex_pol_arr[0, :10] = np.nan
+    keep = ~in_gap(data.freq_arr_hz, "edge")
+    keep[:10] = False
+    dropped, removed = one_spectrum(data, 0), one_spectrum(data, 0, keep)
+    assert_frames_close(dropped.fdf_parameters, removed.fdf_parameters)
+    batch = whole_batch(data)
+    assert_frames_close(batch.fdf_parameters[:1], removed.fdf_parameters)
+
+
+@pytest.mark.parametrize("gap", list(GAPS_HZ))
+@pytest.mark.parametrize("rows", [[0], [0, 1, 2]], ids=["alone", "among_others"])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"do_fit_rmsf": True},
+        {"stokes_i_weighting": "per_pixel"},
+        {"stokes_i_weight_alpha": -0.7},
+        {"weight_type": "uniform"},
+        {"weight_type": "briggs", "robust": 0.0},
+        {"model_error": "linear"},
+    ],
+    ids=lambda options: "-".join(map(str, options.values())) or "defaults",
+)
+def test_rmsynth_batch_drops_channels_without_stokes_i_as_1d(
+    gap: str, rows: list[int], options: dict[str, Any]
+) -> None:
+    """A spectrum missing Stokes I gives its 1D results in a batch, alone or
+    beside spectra with all of theirs, and so do they. Synthesis and clean."""
+    full = without_stokes_i(wide_batch(), 0, gap)
+    data = Batch(full.freq_arr_hz, *(arr[rows] for arr in full[1:]))
+    batch = whole_batch(data, **options)
+    one_by_one = [one_spectrum(data, row, **options) for row in range(len(rows))]
+    assert_frames_close(
+        batch.fdf_parameters, pl.concat([r.fdf_parameters for r in one_by_one])
+    )
+    assert_frames_close(
+        batch.stokes_i_terms.drop("spectrum"),
+        pl.concat([r.stokes_i_terms for r in one_by_one]),
+    )
+    for group in ("fdf_arrs", "rmsf_arrs", "stokes_i_arrs"):
+        for name in getattr(batch, group)._fields:
+            np.testing.assert_allclose(
+                getattr(getattr(batch, group), name),
+                np.stack([getattr(getattr(r, group), name) for r in one_by_one]),
+                rtol=1e-6,
+                atol=1e-9,
+                err_msg=f"{group}.{name}",
+            )
+    assert_frames_close(
+        run_rmclean_from_synth_batch(batch).fdf_parameters,
+        pl.concat([run_rmclean_from_synth(r).fdf_parameters for r in one_by_one]),
+    )
+
+
+def test_rmsynth_batch_uses_a_model_only_good_where_stokes_i_is() -> None:
+    """A fit that goes negative above the channels it has is still used below, in
+    a batch as in 1D."""
+    data = wide_batch()
+    falling = 1.0 - (data.freq_arr_hz - 800e6) / 700e6
+    data.stokes_i_arr[0] = falling
+    data = without_stokes_i(data, 0, "edge")
+    options: dict[str, Any] = {"fit_function": "linear", "fit_order": 1}
+    batch = whole_batch(data, **options)
+    assert np.isfinite(batch.fdf_parameters["peak_rm_fit"][0])
+    assert_frames_close(
+        batch.fdf_parameters[:1], one_spectrum(data, 0, **options).fdf_parameters
+    )
+
+
+def dropped_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+        and "without finite Stokes I" in record.getMessage()
+    ]
+
+
+def test_warns_once_of_channels_without_stokes_i(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """1D gives the channels dropped and the band left, a batch the spectra
+    affected and the most channels one lost."""
+    data = without_stokes_i(wide_batch(), 0, "edge")
+    data = without_stokes_i(data, 2, "mid_band")
+    # Already flagged in Q/U, so not dropped for want of Stokes I
+    data.complex_pol_arr[0, -5:] = np.nan
+    edge = in_gap(data.freq_arr_hz, "edge").sum()
+    with caplog.at_level(logging.WARNING, logger="rm-lite"):
+        one_spectrum(data, 0)
+        (message,) = dropped_warnings(caplog)
+        assert f"{edge - 5} of 120 channels" in message
+        assert "800.0 to 1295.2 MHz" in message
+        caplog.clear()
+        whole_batch(data)
+        (message,) = dropped_warnings(caplog)
+        assert "2 of 3 spectra" in message
+        assert f"{edge - 5} of 125 channels" in message
+
+
+@pytest.mark.parametrize("case", ["complete", "not_given", "flagged_in_qu", "ignored"])
+def test_no_warning_when_no_channel_lacks_stokes_i(
+    case: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    data = wide_batch()
+    if case in ("flagged_in_qu", "ignored"):
+        data = without_stokes_i(data, 0, "edge")
+    if case == "flagged_in_qu":
+        data.complex_pol_arr[0, in_gap(data.freq_arr_hz, "edge")] = np.nan
+    with caplog.at_level(logging.WARNING, logger="rm-lite"):
+        if case == "not_given":
+            args = (data.freq_arr_hz, data.complex_pol_arr, data.complex_pol_error)
+            run_rmsynth_batch(*args, **PHI_GRID)
+            run_rmsynth(args[0], args[1][0], args[2][0], **PHI_GRID)
+        elif case == "ignored":
+            one_spectrum(data, 0, ignore_stokes_i=True)
+        else:
+            whole_batch(data)
+            one_spectrum(data, 0)
+    assert not dropped_warnings(caplog)
+
+
+@pytest.mark.parametrize("model_gap", [False, True])
+def test_supplied_stokes_i_model_uses_every_channel_it_covers(
+    model_gap: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A model given on each channel is used on all of them, whatever Stokes I
+    lacks, and left out only where it is not finite."""
+    data = without_stokes_i(wide_batch(), 0, "edge")
+    model = (data.freq_arr_hz / 1.1e9) ** np.array([[-0.8], [-0.3], [-1.1]])
+    keep = np.ones(data.freq_arr_hz.size, dtype=bool)
+    if model_gap:
+        keep = ~in_gap(data.freq_arr_hz, "mid_band")
+        model[0, ~keep] = np.nan
+    models: dict[str, Any] = {
+        "stokes_i_model_arr": model,
+        "stokes_i_model_error": np.zeros_like(model),
+    }
+    with caplog.at_level(logging.WARNING, logger="rm-lite"):
+        batch = whole_batch(data, **models)
+        one = one_spectrum(data, 0, **{name: arr[0] for name, arr in models.items()})
+        assert len(dropped_warnings(caplog)) == (2 if model_gap else 0)
+    expected = run_rmsynth(
+        data.freq_arr_hz[keep],
+        data.complex_pol_arr[0, keep],
+        data.complex_pol_error[0, keep],
+        **{name: arr[0, keep] for name, arr in models.items()},
+        **PHI_GRID,
+    )
+    assert one.fdf_parameters["n_channels"].item() == keep.sum()
+    for result in (one, batch):
+        flags = np.atleast_2d(result.stokes_i_arrs.flag_arr)[0]
+        np.testing.assert_array_equal(flags, keep)
+        assert_frames_close(result.fdf_parameters[:1], expected.fdf_parameters)
+    clean = run_rmclean_from_synth(expected).fdf_parameters
+    assert_frames_close(run_rmclean_from_synth(one).fdf_parameters, clean)
+    assert_frames_close(run_rmclean_from_synth_batch(batch).fdf_parameters[:1], clean)

@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
+import dask
 import dask.array as da
 import numpy as np
 import pytest
 from numpy.typing import NDArray
+from rm_lite.tools_1d.rmclean import run_rmclean_from_synth
 from rm_lite.tools_1d.rmsynth import run_rmsynth
+from rm_lite.tools_3d.rmclean import (
+    run_rmclean_from_synth as run_rmclean_from_synth_3d,
+)
 from rm_lite.tools_3d.rmsynth import RMSynth3DResults, rmsynth_3d
 from rm_lite.utils.fitting import (
     ModelErrorType,
@@ -1627,3 +1633,124 @@ def test_reference_flux_is_exact_in_a_band_gap(
     ref_flux = require(result.stokes_i_ref_flux_map).compute()[0]
     assert ref_flux[0] == pytest.approx(1.0 if fit_function == "log" else 2.0, rel=1e-4)
     assert np.isnan(ref_flux[1])
+
+
+def cube_and_missing(
+    case: str,
+) -> tuple[StokesICube, NDArray[np.floating], NDArray[np.bool_]]:
+    """A cube, its Stokes I with gaps, and the channels that has, all (n_freq, ny, nx).
+
+    "everywhere" blanks the top of the band in every pixel, "one_pixel" in one.
+    """
+    cube = make_stokes_i_cube(ny=2, nx=2, noise=0.005)
+    has_stokes_i = np.ones(cube.stokes_i.shape, dtype=bool)
+    top = cube.freq_arr_hz > 900e6
+    has_stokes_i[(top, *((slice(None),) * 2 if case == "everywhere" else (0, 1)))] = (
+        False
+    )
+    return cube, np.where(has_stokes_i, cube.stokes_i, np.nan), has_stokes_i
+
+
+@pytest.mark.parametrize("weight_type", ["variance", "uniform"])
+@pytest.mark.parametrize("supplied_model", [False, True])
+@pytest.mark.parametrize("do_fit_rmsf", [False, True])
+@pytest.mark.parametrize("case", ["everywhere", "one_pixel"])
+def test_channels_without_stokes_i_are_dropped_as_in_1d(
+    case: str,
+    do_fit_rmsf: bool,
+    supplied_model: bool,
+    weight_type: Literal["variance", "uniform"],
+    chunked: Callable[..., da.Array],
+) -> None:
+    """Each pixel, and its clean, is what 1D gives the spectrum without the
+    channels Stokes I lacks: with the shared RMSF when every pixel lacks them, and
+    with its own when one does."""
+    cube, stokes_i, has_stokes_i = cube_and_missing(case)
+    error = np.full(cube.freq_arr_hz.size, 0.005)
+    options: dict[str, Any] = {
+        "phi_max_radm2": 600.0,
+        "d_phi_radm2": 2.0,
+        "do_fit_rmsf": do_fit_rmsf,
+        "weight_type": weight_type,
+        "stokes_i_weight_alpha": -0.8,
+    }
+    per_pixel: dict[str, Any] = (
+        {} if case == "everywhere" else {"lam_sq_0_m2": "per_pixel"}
+    )
+    cube_i: dict[str, Any] = (
+        {"stokes_i_model": chunked(stokes_i)}
+        if supplied_model
+        else {"stokes_i": chunked(stokes_i), "stokes_i_error": error}
+    )
+    synth = rmsynth_3d(
+        chunked(cube.stokes_q),
+        chunked(cube.stokes_u),
+        cube.freq_arr_hz,
+        weight_arr=error**-2,
+        stokes_i_snr_cut=None,
+        **cube_i,
+        **per_pixel,
+        **options,
+    )
+    clean = run_rmclean_from_synth_3d(synth)
+    fdf, clean_fdf, lam_sq_0, noise, pa0_error, rm_error = dask.compute(
+        synth.fdf_dirty_cube,
+        clean.clean_fdf_cube,
+        synth.lam_sq_0_map,
+        synth.theoretical_noise.fdf_error_noise,
+        clean.peak_pa0_error_map,
+        clean.peak_rm_error_map,
+    )
+    for y, x in np.ndindex(2, 2):
+        keep = has_stokes_i[:, y, x]
+        spectrum = stokes_i[keep, y, x]
+        one_i: dict[str, Any] = (
+            {"stokes_i_model_arr": spectrum, "stokes_i_model_error": 0 * spectrum}
+            if supplied_model
+            else {"stokes_i_arr": spectrum, "stokes_i_error_arr": error[keep]}
+        )
+        one = run_rmsynth(
+            cube.freq_arr_hz[keep],
+            (cube.stokes_q + 1j * cube.stokes_u)[keep, y, x],
+            error[keep] * (1 + 1j),
+            **one_i,
+            **options,
+        )
+        one_clean = run_rmclean_from_synth(one)
+        params = one_clean.fdf_parameters
+        for name, value in (
+            ("lam_sq_0_m2", lam_sq_0[y, x]),
+            ("fdf_error_noise", noise[y, x]),
+            ("peak_pa0_fit_deg_error", pa0_error[y, x]),
+            ("peak_rm_fit_error", rm_error[y, x]),
+        ):
+            assert value == pytest.approx(params[name].item(), rel=1e-5), name
+        for cube_fdf, one_fdf in (
+            (fdf, one.fdf_arrs.fdf_dirty_complex_arr),
+            (clean_fdf, one_clean.fdf_arrs.fdf_clean_complex_arr),
+        ):
+            np.testing.assert_allclose(
+                cube_fdf[:, y, x], one_fdf, rtol=1e-5, atol=1e-6 * np.abs(one_fdf).max()
+            )
+
+
+@pytest.mark.parametrize("case", ["everywhere", "weight_is_zero", "complete"])
+def test_warns_once_of_planes_without_stokes_i(
+    case: str, caplog: pytest.LogCaptureFixture, chunked: Callable[..., da.Array]
+) -> None:
+    """Only for a channel no pixel has Stokes I in, and not one already flagged."""
+    cube, stokes_i, has_stokes_i = cube_and_missing("everywhere")
+    has_plane = has_stokes_i[:, 0, 0]
+    with caplog.at_level(logging.WARNING, logger="rm-lite"):
+        rmsynth_3d(
+            chunked(cube.stokes_q),
+            chunked(cube.stokes_u),
+            cube.freq_arr_hz,
+            weight_arr=has_plane.astype(float) if case == "weight_is_zero" else None,
+            stokes_i=chunked(cube.stokes_i if case == "complete" else stokes_i),
+            stokes_i_snr_cut=None,
+        )
+    messages = [m for m in caplog.messages if "without finite Stokes I" in m]
+    assert len(messages) == (case == "everywhere")
+    if messages:
+        assert f"{(~has_plane).sum()} of {has_plane.size} channels" in messages[0]
