@@ -90,9 +90,9 @@ nox -s docs -- --serve
 
 # Releasing
 
-Publish a GitHub release with a new tag, such as `v0.33.0`, and mark it as the
-latest release. The tag sets the version. The CD workflow then uploads the
-package to PyPI and moves the `stable` branch, which the stable docs are built
-from. It rejects a tag that is not SemVer.
+Publish a GitHub release with a new tag, such as `v0.33.0`. The CD workflow
+uploads it to PyPI and moves the `stable` branch, which the stable docs are
+built from.
 
-See `docs/versioning.md` for how to choose the number.
+Until 1.0, bump the minor number if a public name or a default changed, and the
+patch number otherwise.

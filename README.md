@@ -52,10 +52,8 @@ PyPI release:
 pip install "rm-lite>=0.33,<1"
 ```
 
-The upper limit skips older releases with calendar versions, such as 2026.12.6,
-which pip sorts above the current ones. See
-[Versioning](https://rm-lite.readthedocs.io/en/latest/versioning.html) for what
-a version number means and how to pin one.
+The upper limit skips older calendar versions, such as 2026.12.6. See
+[Versioning](https://rm-lite.readthedocs.io/en/latest/versioning.html).
 
 Current GitHub `main` commit:
 
