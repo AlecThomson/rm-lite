@@ -570,11 +570,12 @@ def _fit_weights(
     Returns:
         _FitWeights: Errors to divide by, whether they are real, and the loss.
     """
-    if np.all(np.isfinite(stokes_i_error_arr) & (stokes_i_error_arr > 0)):
-        return _FitWeights(stokes_i_error_arr, True, settings)
-    return _FitWeights(
-        np.ones(stokes_i_error_arr.size), False, ModelSettings(settings.log_model, 0.0)
-    )
+    weighted = bool(np.all(np.isfinite(stokes_i_error_arr) & (stokes_i_error_arr > 0)))
+    # One return: numba matches read-only errors with np.ones, and an int f_scale
+    # with 0.0, as variables but not inside two NamedTuples
+    sigma = stokes_i_error_arr if weighted else np.ones(stokes_i_error_arr.size)
+    f_scale = settings.f_scale if weighted else 0.0
+    return _FitWeights(sigma, weighted, ModelSettings(settings.log_model, f_scale))
 
 
 class _SpectrumFit(NamedTuple):
@@ -816,10 +817,10 @@ def static_fit(
         raise ValueError(msg)
     settings = _model_settings(fit_function, robust_loss, f_scale)
     x_arr = np.ascontiguousarray(freq_arr_hz / ref_freq_hz, dtype=np.float64)
-    # Copies are writable: numba compiles the fit again for a read-only array, and
-    # cannot type `_fit_weights` for one
-    stokes_i_arr = np.array(stokes_i_arr, dtype=np.float64)
-    weights = _fit_weights(np.array(stokes_i_error_arr, dtype=np.float64), settings)
+    stokes_i_arr = np.ascontiguousarray(stokes_i_arr, dtype=np.float64)
+    weights = _fit_weights(
+        np.ascontiguousarray(stokes_i_error_arr, dtype=np.float64), settings
+    )
     p0 = _initial_guess(stokes_i_arr, fit_order + 1)
     bounds = ([0.0] + [-np.inf] * fit_order, [np.inf] * (fit_order + 1))
     loss_kwargs: dict[str, Any] = (

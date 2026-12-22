@@ -501,6 +501,20 @@ def test_read_only_arrays_fit_as_writable_ones(
     np.testing.assert_allclose(np.asarray(read_only.pcov), np.asarray(writable.pcov))
 
 
+@pytest.mark.parametrize("weighted", [True, False])
+def test_whole_number_f_scale_fits_as_a_float(weighted: bool) -> None:
+    """`f_scale=3` gives the same fit as `f_scale=3.0`"""
+    freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr = random_spectrum(
+        np.random.default_rng(7)
+    )
+    if not weighted:
+        error_arr = np.zeros_like(error_arr)
+    args = (freq_arr_hz, ref_freq_hz, stokes_i_arr, error_arr)
+    whole, exact = static_fit(*args, f_scale=3), static_fit(*args, f_scale=3.0)
+    np.testing.assert_allclose(np.asarray(whole.popt), np.asarray(exact.popt))
+    np.testing.assert_allclose(np.asarray(whole.pcov), np.asarray(exact.pcov))
+
+
 @pytest.mark.parametrize("n_samples", [5, 30, 400])
 def test_aic_lsq_is_astropys(n_samples: int) -> None:
     for n_params in (1, 3):
