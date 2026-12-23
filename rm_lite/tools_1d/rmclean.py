@@ -190,6 +190,7 @@ def run_rmclean_from_synth(
         complex_pol_arr=stokes_i_arrs.complex_pol_arr,
         lambda_sq_arr_m2=stokes_i_arrs.lambda_sq_arr_m2.astype(np.float64),
         lam_sq_0_m2=fdf_parameters["lam_sq_0_m2"].item(),
+        lambda_sq_spread_m2=fdf_parameters["lambda_sq_spread_m2"].item(),
         stokes_i_reference_flux=float(stokes_i_arrs.stokes_i_ref_flux),
         theoretical_noise=theoretical_noise,
         fit_function=cast(
@@ -339,6 +340,7 @@ def run_rmclean_from_synth_batch(
             complex_pol_arr=stokes_i_arrs.complex_pol_arr,
             lambda_sq_arr_m2=stokes_i_arrs.lambda_sq_arr_m2[0].astype(np.float64),
             lam_sq_0_m2=lam_sq_0_arr,
+            lambda_sq_spread_m2=synth_parameters["lambda_sq_spread_m2"].to_numpy(),
             stokes_i_reference_flux=stokes_i_arrs.stokes_i_ref_flux,
             theoretical_noise=theoretical_noise,
             fit_function=cast(

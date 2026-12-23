@@ -37,6 +37,7 @@ from rm_lite.utils.synthesis import (
     WeightType,
     _fractional_with_error,
     apply_weight_type,
+    compute_lambda_sq_spread,
     compute_rmsynth_params,
     compute_theoretical_noise,
     create_fractional_spectra,
@@ -525,6 +526,11 @@ def _run_rmsynth(
         complex_pol_error=stokes_data.complex_pol_error[no_nan_idx],
         weight_arr=rmsynth_params.weight_arr[no_nan_idx],
     )
+    lambda_sq_spread_m2 = compute_lambda_sq_spread(
+        complex_pol_error=stokes_data.complex_pol_error[no_nan_idx],
+        weight_arr=rmsynth_params.weight_arr[no_nan_idx],
+        lambda_sq_arr_m2=rmsynth_params.lambda_sq_arr_m2[no_nan_idx],
+    )
 
     if not ignore_stokes_i:
         fdf_dirty_arr *= stokes_i_reference_flux
@@ -550,6 +556,7 @@ def _run_rmsynth(
         complex_pol_arr=stokes_data.complex_pol_arr,
         lambda_sq_arr_m2=rmsynth_params.lambda_sq_arr_m2,
         lam_sq_0_m2=rmsynth_params.lam_sq_0_m2,
+        lambda_sq_spread_m2=lambda_sq_spread_m2,
         stokes_i_reference_flux=stokes_i_reference_flux,
         theoretical_noise=theoretical_noise,
         fit_function=fit_options.fit_function,
@@ -828,6 +835,7 @@ def run_rmsynth_batch(
         rmsf_cube,
         fwhm_map,
         lam_sq_0_map,
+        lambda_sq_spread_map,
         noise,
         model_cube,
         model_error_cube,
@@ -841,6 +849,7 @@ def run_rmsynth_batch(
         synth.rmsf_cube,
         synth.fwhm_rmsf_map,
         synth.lam_sq_0_map,
+        synth.lambda_sq_spread_map,
         synth.theoretical_noise,
         synth.stokes_i_model_cube,
         synth.stokes_i_model_error_cube,
@@ -902,6 +911,7 @@ def run_rmsynth_batch(
         complex_pol_arr=complex_pol_arr,
         lambda_sq_arr_m2=synth.lambda_sq_arr_m2,
         lam_sq_0_m2=lam_sq_0_arr,
+        lambda_sq_spread_m2=_per_spectrum(lambda_sq_spread_map, n_spec),
         stokes_i_reference_flux=ref_flux_arr,
         theoretical_noise=theoretical_noise,
         fit_function=fit_function,

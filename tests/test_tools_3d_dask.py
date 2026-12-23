@@ -21,6 +21,9 @@ from astropy.io import fits
 from astropy.io.fits import Header
 from dask.base import compute
 from numpy.typing import NDArray
+from rm_lite.tools_1d.rmclean import (
+    run_rmclean_from_synth as run_rmclean_from_synth_1d,
+)
 from rm_lite.tools_1d.rmsynth import run_rmsynth
 from rm_lite.tools_3d.rmclean import (
     RMClean3DResults,
@@ -698,8 +701,7 @@ def test_rmclean_3d_from_synth_peak_maps(
     # The intrinsic angle wraps at 180 deg, so compare the wrapped difference.
     pa0_offset = (peak_pa0 - synthetic_cube.pa_map + 90) % 180 - 90
     assert np.abs(pa0_offset).max() < 2.0
-    # The depth error scales as the RMSF width over the SNR, so a detection
-    # pins the peak down to better than the RMSF itself.
+    # A detection pins the peak down to better than the RMSF width
     assert (peak_rm_error > 0).all()
     assert (peak_rm_error < synth.fwhm_rmsf_radm2).all()
 
@@ -2088,6 +2090,70 @@ def test_fitted_rmsf_width_is_each_pixels_own(
         )
     # Edge pixels lose the low band, so their RMSFs are wider
     assert fwhm_map[0, 0] > fwhm_map[1, 1]
+
+
+@pytest.mark.filterwarnings("ignore: All channels masked")
+@pytest.mark.parametrize("weights", ["per_pixel", "per_channel"])
+@pytest.mark.parametrize("with_stokes_i", [False, True])
+def test_errors_and_width_use_each_pixels_channels(
+    chunked: Callable[..., da.Array], weights: str, with_stokes_i: bool
+):
+    """A pixel missing part of the band gets the RM error, intrinsic angle error
+    and RMSF width that 1D gives the channels it has."""
+    freq_arr_hz, stokes_q, stokes_u, weight_arr, inside = mosaic_cube(ny=4, nx=4)
+    stokes_i = np.broadcast_to(
+        ((freq_arr_hz / 888e6) ** -0.8)[:, None, None], stokes_q.shape
+    )
+    options: dict[str, Any] = {
+        "phi_max_radm2": 500.0,
+        "d_phi_radm2": 2.0,
+        "lam_sq_0_m2": 0.12,
+        "stokes_i_weight_alpha": -0.8,
+    }
+    cube_options = {
+        "stokes_i": chunked(stokes_i, 2, 2),
+        "stokes_i_error": np.full(freq_arr_hz.size, 1e-3),
+    }
+    synth = rmsynth_3d(
+        chunked(stokes_q, 2, 2),
+        chunked(stokes_u, 2, 2),
+        freq_arr_hz,
+        weight_arr=weight_arr
+        if weights == "per_pixel"
+        else np.full(freq_arr_hz.size, 1e6),
+        per_pixel_rmsf=True,
+        **options,
+        **(cube_options if with_stokes_i else {}),
+    )
+    clean = run_rmclean_from_synth(synth)
+    fwhm_map, rm_error_map, pa0_error_map = compute(
+        require(synth.fwhm_rmsf_map), clean.peak_rm_error_map, clean.peak_pa0_error_map
+    )
+    for j, i in np.ndindex(fwhm_map.shape):
+        used = inside[:, j, i]
+        stokes_i_options = {
+            "stokes_i_arr": stokes_i[used, j, i],
+            "stokes_i_error_arr": np.full(used.sum(), 1e-3),
+        }
+        parameters = run_rmclean_from_synth_1d(
+            run_rmsynth(
+                freq_arr_hz[used],
+                (stokes_q + 1j * stokes_u)[used, j, i],
+                np.full(used.sum(), 1e-3 * (1 + 1j)),
+                **options,
+                **(stokes_i_options if with_stokes_i else {}),
+            )
+        ).fdf_parameters
+        for name, value in (
+            ("fwhm_rmsf_radm2", fwhm_map),
+            ("peak_rm_fit_error", rm_error_map),
+            ("peak_pa0_fit_deg_error", pa0_error_map),
+        ):
+            np.testing.assert_allclose(
+                value[j, i], parameters[name].item(), rtol=1e-3, err_msg=name
+            )
+    # The corners lose the top of the band
+    assert rm_error_map[0, 0] > 1.2 * rm_error_map[1, 1]
 
 
 @pytest.mark.filterwarnings("ignore: All channels masked")
