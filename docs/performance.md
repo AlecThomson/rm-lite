@@ -29,9 +29,9 @@ when the weights differ in shape between pixels. Weights that are scaled copies
 of each other still share one RMSF.
 
 A batch builds one RMSF per spectrum if even one spectrum has different channels
-flagged, or without Stokes I, from the others, and with `do_fit_rmsf=True` it
-fits every one. Put spectra with unusual flagging in a batch of their own. The
-results are the same, and the rest of the batch stays fast.
+flagged from the others, and with `do_fit_rmsf=True` it fits every one. Put
+spectra with unusual flagging in a batch of their own. The results are the same,
+and the rest of the batch stays fast.
 
 `rm-lite` logs when and why this happens, at INFO level.
 

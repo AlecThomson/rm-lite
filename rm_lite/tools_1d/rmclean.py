@@ -8,11 +8,7 @@ import numpy as np
 import polars as pl
 from numpy.typing import NDArray
 
-from rm_lite.tools_1d.rmsynth import (
-    RMSynth1DBatchResults,
-    RMSynth1DResults,
-    StokesIArrays,
-)
+from rm_lite.tools_1d.rmsynth import RMSynth1DBatchResults, RMSynth1DResults
 from rm_lite.utils.arrays import at_precision
 from rm_lite.utils.clean import (
     MultiscaleOptions,
@@ -23,7 +19,6 @@ from rm_lite.utils.clean import (
 from rm_lite.utils.logging import logger
 from rm_lite.utils.synthesis import (
     TheoreticalNoise,
-    enough_channels,
     frame_with_schema,
     get_fdf_parameters,
     sigma_add_schema,
@@ -75,18 +70,6 @@ class RMClean1DBatchResults(NamedTuple):
     """FDFs, (n_spec, n_phi)"""
     clean_parameters: pl.DataFrame
     """RM-CLEAN mask, threshold and iterations, one row per spectrum"""
-
-
-def _counted_channels(stokes_i_arrs: StokesIArrays, fitted: bool) -> NDArray[np.bool_]:
-    """The channels RM-synthesis counted, see `StokesIChannels`: those used when
-    it fitted Stokes I, and those a supplied model covers."""
-    if fitted:
-        return enough_channels(stokes_i_arrs.flag_arr)
-    # No reference flux means no Stokes I was used
-    ref_flux = np.asarray(stokes_i_arrs.stokes_i_ref_flux)[..., np.newaxis]
-    return enough_channels(
-        np.isfinite(stokes_i_arrs.stokes_i_model_arr) & np.isfinite(ref_flux)
-    )
 
 
 def run_rmclean_from_synth(
@@ -214,9 +197,6 @@ def run_rmclean_from_synth(
             fdf_parameters["fit_function"].item(),
         ),
         moment_threshold_snr=moment_threshold_snr,
-        channel_mask=_counted_channels(
-            stokes_i_arrs, fitted=not rm_synth_1d_results.stokes_i_terms.is_empty()
-        ),
         # sigma_add depends only on the Q/U data, which RM-CLEAN does not change
     ).hstack(rm_synth_1d_results.fdf_parameters.select(sigma_add_schema.names()))
 
@@ -365,10 +345,6 @@ def run_rmclean_from_synth_batch(
                 "Literal['log', 'linear']", str(synth_parameters["fit_function"][0])
             ),
             moment_threshold_snr=moment_threshold_snr,
-            channel_mask=_counted_channels(
-                stokes_i_arrs,
-                fitted=not rm_synth_1d_results.stokes_i_terms.is_empty(),
-            ),
             # sigma_add depends only on the Q/U data, which RM-CLEAN does not change
         )
     ).hstack(synth_parameters.select(sigma_add_schema.names()))

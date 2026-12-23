@@ -645,26 +645,24 @@ def intrinsic_angle_error_deg(
 ) -> NDArray[np.floating]:
     """1-sigma error in degrees on the intrinsic angle.
 
-    Brentjens & de Bruyn 2005, eq. A.20. `lambda_sq_arr_m2` is (n_chan,), or
-    (n_chan, ...) with each spectrum's own; NaN channels are left out.
+    Brentjens & de Bruyn 2005, eq. A.20.
     """
-    n_chan = np.sum(np.isfinite(lambda_sq_arr_m2), axis=0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        lam_sq_variance = (
-            np.nansum(lambda_sq_arr_m2**2.0, axis=0)
-            - np.nansum(lambda_sq_arr_m2, axis=0) ** 2.0 / n_chan
-        ) / (n_chan - 1)
-        return cast(
-            "NDArray[np.floating]",
-            np.degrees(
-                np.sqrt(
-                    error**2.0
-                    * n_chan
-                    / (4.0 * (n_chan - 2.0) * amplitude**2.0)
-                    * ((n_chan - 1) / n_chan + lam_sq_0_m2**2.0 / lam_sq_variance)
-                )
-            ),
-        )
+    lam_sq_arr = lambda_sq_arr_m2[np.isfinite(lambda_sq_arr_m2)]
+    n_chan = lam_sq_arr.size
+    lam_sq_variance = (np.sum(lam_sq_arr**2.0) - np.sum(lam_sq_arr) ** 2.0 / n_chan) / (
+        n_chan - 1
+    )
+    return cast(
+        "NDArray[np.floating]",
+        np.degrees(
+            np.sqrt(
+                error**2.0
+                * n_chan
+                / (4.0 * (n_chan - 2.0) * amplitude**2.0)
+                * ((n_chan - 1) / n_chan + lam_sq_0_m2**2.0 / lam_sq_variance)
+            )
+        ),
+    )
 
 
 class FaradayPeaks(NamedTuple):
@@ -718,8 +716,7 @@ def calc_peak_stats(
         lam_sq_0_m2 (float | NDArray[np.floating] | None, optional): Reference
             lambda^2, scalar or map. Gives the intrinsic angle. Defaults to None.
         lambda_sq_arr_m2 (NDArray[np.floating] | None, optional): Channel lambda^2
-            in m^2, for the intrinsic angle error: (n_chan,), or (n_chan, ...) with
-            NaN for the channels a peak did not use. Defaults to None.
+            in m^2, for the intrinsic angle error. Defaults to None.
         bias_correction_snr (float, optional): Debias only peaks at or above this
             SNR. Defaults to 5.0.
 
@@ -1028,56 +1025,6 @@ def get_mask_index(
         np.isfinite(stokes_data.complex_pol_arr)
         & np.isfinite(stokes_data.complex_pol_error)
         & np.isfinite(stokes_data.freq_arr_hz),
-    )
-
-
-class StokesIChannels(NamedTuple):
-    """Q/U with the channels that have no Stokes I taken out, (n_chan,) or
-    (n_spec, n_chan)"""
-
-    complex_pol_arr: NDArray[np.complexfloating]
-    """Q + iU, NaN without Stokes I"""
-    dropped: NDArray[np.bool_]
-    """Channels with Q/U that were dropped"""
-    counted: NDArray[np.bool_]
-    """Channels the RMSF width, channel counts and errors are taken over"""
-
-
-def enough_channels(counted: NDArray[np.bool_]) -> NDArray[np.bool_]:
-    """`counted`, or every channel of a spectrum with fewer than two, whose
-    results are blank anyway. Channels last."""
-    return cast(
-        "NDArray[np.bool_]", counted | (counted.sum(axis=-1, keepdims=True) < 2)
-    )
-
-
-def drop_channels_without_stokes_i(stokes_data: StokesData) -> StokesIChannels:
-    """Drop the Q/U channels that no Stokes I can divide.
-
-    With a model supplied, those where it is not finite. Otherwise those without
-    finite Stokes I and error, where a fitted model would be extrapolated.
-    """
-    has_qu = get_mask_index(stokes_data)
-    if stokes_data.stokes_i_model_arr is not None:
-        has_stokes_i = np.isfinite(stokes_data.stokes_i_model_arr)
-        counted = has_stokes_i
-    elif (
-        stokes_data.stokes_i_arr is not None
-        and stokes_data.stokes_i_error_arr is not None
-    ):
-        has_stokes_i = np.isfinite(stokes_data.stokes_i_arr) & np.isfinite(
-            stokes_data.stokes_i_error_arr
-        )
-        counted = has_stokes_i & has_qu
-    else:
-        has_stokes_i = np.ones_like(has_qu)
-        counted = has_stokes_i
-    return StokesIChannels(
-        complex_pol_arr=np.where(
-            has_stokes_i, stokes_data.complex_pol_arr, complex(np.nan, np.nan)
-        ).astype(stokes_data.complex_pol_arr.dtype),
-        dropped=has_qu & ~has_stokes_i,
-        counted=enough_channels(np.broadcast_to(counted, has_qu.shape)),
     )
 
 
@@ -1832,32 +1779,6 @@ def get_fwhm_rmsf(
     )
 
 
-def fwhm_rmsf_of_channels(
-    lambda_sq_arr_m2: NDArray[np.floating],
-    channel_mask: NDArray[np.bool_],
-    default_radm2: float,
-) -> NDArray[np.float64]:
-    """`get_fwhm_rmsf` of each spectrum, from its own channels.
-
-    Args:
-        lambda_sq_arr_m2 (NDArray[np.floating]): Channel lambda^2 in m^2.
-        channel_mask (NDArray[np.bool_]): Channels to use, (n_chan, ...).
-        default_radm2 (float): Width given to a spectrum with fewer than two.
-
-    Returns:
-        NDArray[np.float64]: The FWHMs in rad/m^2.
-    """
-    lambda_sq_b = broadcast_over_channels(lambda_sq_arr_m2, channel_mask)
-    used = channel_mask & np.isfinite(lambda_sq_b)
-    lambda_sq_range_m2 = np.max(np.where(used, lambda_sq_b, -np.inf), axis=0) - np.min(
-        np.where(used, lambda_sq_b, np.inf), axis=0
-    )
-    has_range = lambda_sq_range_m2 > 0
-    return np.where(
-        has_range, 3.8 / np.where(has_range, lambda_sq_range_m2, 1.0), default_radm2
-    )
-
-
 def rmsynth_nufft(
     complex_pol_arr: NDArray[np.complexfloating],
     lambda_sq_arr_m2: NDArray[np.floating],
@@ -2086,7 +2007,7 @@ def inverse_rmsynth_nufft(
 def fit_rmsf_widths(
     rmsf_arr: NDArray[np.complexfloating],
     phi_double_arr_radm2: NDArray[np.floating],
-    fwhm_rmsf_radm2: float | NDArray[np.floating],
+    fwhm_rmsf_radm2: float,
     fitting_size: float = 1.25,
     fit_real: bool = False,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
@@ -2095,8 +2016,8 @@ def fit_rmsf_widths(
     Args:
         rmsf_arr (NDArray[np.complexfloating]): RMSFs, (n_phi_double, ...).
         phi_double_arr_radm2 (NDArray[np.floating]): Their Faraday depths.
-        fwhm_rmsf_radm2 (float | NDArray[np.floating]): Analytic FWHM, one or
-            each RMSF's own, the first guess and the value where a fit fails.
+        fwhm_rmsf_radm2 (float): Analytic FWHM, the first guess and the value
+            where a fit fails.
         fitting_size (float, optional): Fit window in analytic FWHMs, see
             `fit_rmsf`. Defaults to 1.25.
         fit_real (bool, optional): Fit the real part, not the amplitude.
@@ -2107,8 +2028,7 @@ def fit_rmsf_widths(
             each fit succeeded, shaped as the trailing axes of `rmsf_arr`.
     """
     spectra = nd_to_two_d(rmsf_arr)
-    shape = rmsf_arr.shape[1:]
-    fwhm_arr = np.array(np.broadcast_to(fwhm_rmsf_radm2, shape), np.float64).ravel()
+    fwhm_arr = np.full(spectra.shape[1], fwhm_rmsf_radm2, dtype=np.float64)
     status_arr = np.zeros(spectra.shape[1], dtype=bool)
     for i in trange(
         spectra.shape[1],
@@ -2124,13 +2044,14 @@ def fit_rmsf_widths(
                     spectra[:, i].real if fit_real else np.abs(spectra[:, i]),
                 ),
                 phi_double_arr_radm2=phi_double_arr_radm2,
-                fwhm_rmsf_radm2=float(fwhm_arr[i]),
+                fwhm_rmsf_radm2=fwhm_rmsf_radm2,
                 fitting_size=fitting_size,
             )
             status_arr[i] = True
         except Exception as e:
             logger.error(f"Failed to fit RMSF at pixel {i}: {e}")
             logger.warning("Setting RMSF FWHM to default value.")
+    shape = rmsf_arr.shape[1:]
     return fwhm_arr.reshape(shape), status_arr.reshape(shape)
 
 
@@ -2446,34 +2367,6 @@ sigma_add_schema = pl.Schema(
 )
 
 
-def _band_columns(
-    freq_arr_hz: NDArray[np.floating],
-    lambda_sq_arr_m2: NDArray[np.floating],
-    channel_mask: NDArray[np.bool_] | None,
-) -> dict[str, NDArray[np.floating]]:
-    """The `get_fdf_parameters` columns that follow from the channels alone, one
-    value or one per row of `channel_mask`."""
-    good_freq = np.isfinite(freq_arr_hz)
-    masks = np.atleast_2d(
-        good_freq if channel_mask is None else good_freq & channel_mask
-    )
-    # Few spectra differ in their channels, so measure each set once
-    unique, row = np.unique(masks, axis=0, return_inverse=True)
-    freqs = [freq_arr_hz[mask] for mask in unique]
-    columns = {
-        "min_freq_hz": [freq.min() for freq in freqs],
-        "max_freq_hz": [freq.max() for freq in freqs],
-        "n_channels": [freq.size for freq in freqs],
-        "median_d_freq_hz": [np.nanmedian(np.diff(freq)) for freq in freqs],
-        "phi_max_scale_radm2": [
-            np.pi / np.nanmin(lambda_sq_arr_m2[mask]) for mask in unique
-        ],
-    }
-    return {
-        name: np.asarray(values)[row.reshape(-1)] for name, values in columns.items()
-    }
-
-
 def get_fdf_parameters(
     fdf_arr: NDArray[np.complexfloating],
     phi_arr_radm2: NDArray[np.floating],
@@ -2487,15 +2380,13 @@ def get_fdf_parameters(
     fit_function: Literal["log", "linear"],
     bias_correction_snr: float = 5.0,
     moment_threshold_snr: float = 5.0,
-    channel_mask: NDArray[np.bool_] | None = None,
 ) -> pl.DataFrame:
     """Measure the standard parameters of one FDF or a stack of them.
 
     One row per spectrum, `fdf_arr` being (n_phi,) or (n_spec, n_phi), and
     `fwhm_rmsf_radm2` one value or one per spectrum. Assumes equal noise in Q
     and U. Moments leave out amplitudes below `moment_threshold_snr` times the
-    theoretical noise. `channel_mask`, (n_chan,) or (n_spec, n_chan), picks the
-    channels to count and take the errors over; None for all.
+    theoretical noise.
     """
     fdf_2d = np.atleast_2d(fdf_arr)
     n_spec, n_phi = fdf_2d.shape
@@ -2537,10 +2428,8 @@ def get_fdf_parameters(
             mad_std(away, axis=-1, ignore_nan=True),
         )
 
-    band = _band_columns(freq_arr_hz, lambda_sq_arr_m2, channel_mask)
-    if channel_mask is not None:
-        # Channels first, as `calc_peak_stats` takes them
-        lambda_sq_arr_m2 = np.where(channel_mask, lambda_sq_arr_m2, np.nan).T
+    good_chan_idx = np.isfinite(freq_arr_hz)
+    n_good_chan = good_chan_idx.sum()
 
     interior = has_peak & (peak_pi_index > 0) & (peak_pi_index < n_phi - 1)
     if not interior.all():
@@ -2625,14 +2514,14 @@ def get_fdf_parameters(
         "lam_sq_0_m2": lam_sq_0_m2,
         "ref_freq_hz": lambda2_to_freq(np.asarray(lam_sq_0_m2)),
         "fwhm_rmsf_radm2": fwhm_rmsf_radm2,
-        "phi_max_scale_radm2": band["phi_max_scale_radm2"],
+        "phi_max_scale_radm2": np.pi / np.nanmin(lambda_sq_arr_m2),
         "fdf_error_noise": theoretical_noise.fdf_error_noise,
         "fdf_q_noise": theoretical_noise.fdf_q_noise,
         "fdf_u_noise": theoretical_noise.fdf_u_noise,
-        "min_freq_hz": band["min_freq_hz"],
-        "max_freq_hz": band["max_freq_hz"],
-        "n_channels": band["n_channels"],
-        "median_d_freq_hz": band["median_d_freq_hz"],
+        "min_freq_hz": freq_arr_hz[good_chan_idx].min(),
+        "max_freq_hz": freq_arr_hz[good_chan_idx].max(),
+        "n_channels": n_good_chan,
+        "median_d_freq_hz": np.nanmedian(np.diff(freq_arr_hz[good_chan_idx])),
         "frac_pol": frac_pol,
         "frac_pol_error": frac_pol_error,
         "mom0": moments.mom0,

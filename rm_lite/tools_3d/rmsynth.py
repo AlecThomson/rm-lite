@@ -26,17 +26,14 @@ from rm_lite.utils.arrays import (
     zero_nonfinite,
 )
 from rm_lite.utils.fitting import (
-    FieldSpectrum,
     ModelErrorType,
     RobustLoss,
     StokesIFitOptions,
     alpha_from_model_block,
     coefficient_names,
-    field_spectrum,
-    finite_error,
+    field_spectral_index,
     fit_stokes_cube,
     flux_from_terms,
-    index_of_field_spectrum,
     pixel_power_law_indices,
     ref_flux_from_block,
 )
@@ -59,10 +56,8 @@ from rm_lite.utils.synthesis import (
     compute_rmsynth_params,
     compute_theoretical_noise,
     derotate_to,
-    enough_channels,
     error_from_weight,
     fit_rmsf_widths,
-    fwhm_rmsf_of_channels,
     get_fwhm_rmsf,
     get_rmsf_nufft,
     lam_sq_0_per_pixel,
@@ -91,8 +86,8 @@ class RMSynth3DResults(NamedTuple):
     fwhm_rmsf_radm2: float
     """RMSF FWHM in rad/m^2, analytic or fitted with `do_fit_rmsf`"""
     fwhm_rmsf_map: da.Array | None
-    """Per-pixel RMSF FWHM, (ny, nx), lazy, with `per_pixel_rmsf`: fitted with
-    `do_fit_rmsf`, or analytic from `channels_used`. None otherwise"""
+    """Per-pixel RMSF FWHM, (ny, nx), lazy: each pixel's own RMSF fitted, with
+    `per_pixel_rmsf` and `do_fit_rmsf`. None otherwise"""
     lambda_sq_arr_m2: NDArray[np.floating]
     """Channel lambda^2 in m^2"""
     lam_sq_0_m2: float
@@ -129,25 +124,21 @@ class RMSynth3DResults(NamedTuple):
     """How the weights followed the Stokes I division; None if they did not"""
     stokes_i_weight_alpha: float | NDArray[np.floating] | None = None
     """Spectral index of the weighting power law, a map when per-pixel; None if unused"""
-    channels_used: NDArray[np.bool_] | da.Array | None = None
-    """Channels the errors count: those with Stokes I in any pixel, (n_freq,), or
-    each pixel's, (n_freq, ny, nx), with `per_pixel_rmsf`. None without Stokes I"""
 
 
 def _compute_global_params(
     freq_arr_hz: NDArray[np.floating],
     weight_summary: WeightSummary,
     fdf_options: FDFOptions,
-    channel_mask: NDArray[np.bool_],
 ) -> RMSynthParams:
     """The Faraday depth grid, lam_sq_0_m2 and weights for the whole cube, from the
-    per-channel weights, zero outside `channel_mask`.
+    per-channel weights.
     """
     # The globals take the summed channel profile, not the whole array: exact
     # for a weighted mean (the pixel sums factor out) and far cheaper. Per-pixel
     # weights are applied per chunk, in `_weight_arr_for_block`.
     complex_pol_error = error_from_weight(weight_summary.channel_profile)
-    complex_pol_arr = np.where(channel_mask, 1.0 + 0.0j, np.nan)
+    complex_pol_arr = np.ones_like(freq_arr_hz, dtype=np.complex128)
 
     return compute_rmsynth_params(
         freq_arr_hz=freq_arr_hz,
@@ -278,15 +269,13 @@ def _shared_rmsf(
     nthreads: int,
     log_level: int,
     dtype: np.dtype[np.complexfloating],
-    channel_mask: NDArray[np.bool_],
 ) -> tuple[NDArray[np.complexfloating], float]:
-    """The RMSF the whole cube shares, from the per-channel weights of the channels
-    in `channel_mask`, and its FWHM."""
+    """The RMSF the whole cube shares, from the per-channel weights, and its FWHM."""
     with quiet_logs(log_level):
         rmsf_result = get_rmsf_nufft(
-            lambda_sq_arr_m2=rmsynth_params.lambda_sq_arr_m2[channel_mask],
+            lambda_sq_arr_m2=rmsynth_params.lambda_sq_arr_m2,
             phi_arr_radm2=rmsynth_params.phi_arr_radm2,
-            weight_arr=np.asarray(rmsynth_params.weight_arr)[channel_mask].astype(
+            weight_arr=np.asarray(rmsynth_params.weight_arr).astype(
                 real_dtype(dtype), copy=False
             ),
             lam_sq_0_m2=rmsynth_params.lam_sq_0_m2,
@@ -525,19 +514,8 @@ def _rmsf_on_block(
     return rmsf_result.rmsf_cube.reshape(n_phi_double, cy, cx)  # type: ignore[return-value]
 
 
-def _fwhm_rmsf_on_block(
-    channel_block: NDArray[np.bool_],
-    *,
-    lambda_sq_arr_m2: NDArray[np.floating],
-    default_radm2: float,
-) -> NDArray[np.float64]:
-    """Each pixel's analytic RMSF FWHM for one block, from the channels it uses."""
-    return fwhm_rmsf_of_channels(lambda_sq_arr_m2, channel_block, default_radm2)
-
-
 def _fit_rmsf_widths_on_block(
     rmsf_block: NDArray[np.complexfloating],
-    fwhm_block: NDArray[np.floating] | None = None,
     *,
     phi_double_arr_radm2: NDArray[np.floating],
     fwhm_rmsf_radm2: float,
@@ -545,12 +523,12 @@ def _fit_rmsf_widths_on_block(
     log_level: int,
 ) -> NDArray[np.float64]:
     """Each pixel's fitted RMSF FWHM for one block, as `get_rmsf_nufft` fits
-    one spectrum's, from its own analytic width if given."""
+    one spectrum's."""
     with quiet_logs(log_level):
         fwhm_arr, _ = fit_rmsf_widths(
             rmsf_block,
             phi_double_arr_radm2=phi_double_arr_radm2,
-            fwhm_rmsf_radm2=fwhm_rmsf_radm2 if fwhm_block is None else fwhm_block,
+            fwhm_rmsf_radm2=fwhm_rmsf_radm2,
             fitting_size=fdf_options.rmsf_fitting_size,
             fit_real=fdf_options.do_fit_rmsf_real,
         )
@@ -645,7 +623,6 @@ def _per_pixel_weights(
 
 def _stokes_i_weight_alpha(
     fdf_options: FDFOptions,
-    field: FieldSpectrum,
     stokes_i: da.Array,
     stokes_i_error: NDArray[np.floating] | da.Array | None,
     freq_arr_hz: NDArray[np.floating],
@@ -659,7 +636,7 @@ def _stokes_i_weight_alpha(
         )
     if fdf_options.stokes_i_weight_alpha != "auto":
         return float(fdf_options.stokes_i_weight_alpha)
-    return index_of_field_spectrum(field, freq_arr_hz, fit_options)
+    return field_spectral_index(stokes_i, stokes_i_error, freq_arr_hz, fit_options)
 
 
 def _scale_by_power_law(
@@ -680,18 +657,6 @@ def _scale_by_power_law(
     if weight_arr.ndim == 1:
         weight_arr = np.asarray(weight_arr)[:, np.newaxis, np.newaxis]
     return (weight_arr * ratio ** (2 * alpha_map[np.newaxis])).astype(weight_arr.dtype)
-
-
-def _warn_of_dropped_planes(
-    has_stokes_i: NDArray[np.bool_], channel_profile: NDArray[np.floating]
-) -> None:
-    """Warn of weighted channels in which no pixel has Stokes I."""
-    n_dropped = int((~has_stokes_i & (channel_profile > 0)).sum())
-    if n_dropped:
-        logger.warning(
-            f"Dropped {n_dropped} of {has_stokes_i.size} channels, without finite "
-            "Stokes I in any pixel."
-        )
 
 
 def rmsynth_3d(
@@ -735,11 +700,6 @@ def rmsynth_3d(
     and the FDF is scaled to flux at the reference frequency; otherwise it stays
     in Q/U flux.
 
-    Each pixel's Q/U channels without finite Stokes I and error, or a finite
-    supplied model, are dropped. A channel no pixel has Stokes I in is left out of
-    the shared reference and RMSF too, with a warning. Where only some pixels lack
-    it, treat it as different flagging: see `per_pixel_rmsf`.
-
     Args:
         stokes_q (da.Array): Stokes Q, (n_freq, ny, nx), chunked spatially only.
             Its dtype sets the precision: float32 gives a complex64 FDF.
@@ -762,7 +722,7 @@ def rmsynth_3d(
             Q + iU error, (n_freq,) or (n_freq, ny, nx), for the theoretical noise,
             keeping Q and U apart. Defaults to the error `weight_arr` implies.
         stokes_i (da.Array | None, optional): Stokes I cube to fit per pixel.
-            Channels without it are dropped. Defaults to None.
+            Defaults to None.
         stokes_i_error (NDArray[np.floating] | da.Array | None, optional): Stokes I
             error, (n_freq,) or (n_freq, ny, nx), to weight the fit and measure
             SNR. Defaults to None.
@@ -803,9 +763,9 @@ def rmsynth_3d(
             Defaults to None.
         n_error_samples (int, optional): Draws for "monte_carlo". Defaults to 1000.
         per_pixel_rmsf (bool, optional): Also return a per-pixel RMSF cube. Only
-            needed when pixels have different channels flagged, or without Stokes I,
-            that `weight_arr` does not show; it costs `2 * n_phi_double / n_phi`
-            times the FDF cube. RM-CLEAN builds its own. Defaults to False.
+            needed when pixels have different channels flagged that `weight_arr`
+            does not show; it costs `2 * n_phi_double / n_phi` times the FDF cube.
+            RM-CLEAN builds its own. Defaults to False.
         do_fit_rmsf (bool, optional): Fit the RMSF main lobe for
             `fwhm_rmsf_radm2`, rather than the analytic 3.8 / (lambda^2 range).
             With `per_pixel_rmsf`, each pixel's is fitted too, into
@@ -870,11 +830,9 @@ def rmsynth_3d(
     )
     noise_weight_arr = weight_arr
     weight_alpha: float | NDArray[np.floating] | None = None
-    has_stokes_i = np.ones(n_freq, dtype=bool)
-    if stokes_i_source is not None:
+    if stokes_i_source is not None and weighting is not None:
         if (
-            weighting is not None
-            and fdf_options.stokes_i_weight_alpha == "per_pixel"
+            fdf_options.stokes_i_weight_alpha == "per_pixel"
             and stokes_i_model is None
             and stokes_i_error is None
             and estimate_stokes_i_noise
@@ -883,14 +841,8 @@ def rmsynth_3d(
             stokes_i_error = estimate_single_stokes_channel_noise(
                 cast(da.Array, stokes_i_source.rechunk(stokes_q.chunks))
             )
-        field = field_spectrum(
-            stokes_i_source, stokes_i_error if stokes_i_model is None else None
-        )
-        has_stokes_i = np.isfinite(field.mean)
-    if stokes_i_source is not None and weighting is not None:
         weight_alpha = _stokes_i_weight_alpha(
             fdf_options,
-            field,
             stokes_i_source,
             stokes_i_error if stokes_i_model is None else None,
             freq_arr_hz,
@@ -933,25 +885,17 @@ def rmsynth_3d(
             "per_pixel_rmsf=True where that does not hold, as in a partly blanked "
             "mosaic, whose edge pixels only some sub-bands cover."
         )
-    _warn_of_dropped_planes(has_stokes_i, weight_summary.channel_profile)
-    has_stokes_i = enough_channels(has_stokes_i)
     rmsynth_params = _compute_global_params(
         freq_arr_hz=freq_arr_hz,
         weight_summary=weight_summary,
         fdf_options=fdf_options,
-        channel_mask=has_stokes_i,
     )
     n_phi = rmsynth_params.phi_arr_radm2.shape[0]
     phi_double_arr_radm2 = make_double_phi_arr(rmsynth_params.phi_arr_radm2)
     n_phi_double = phi_double_arr_radm2.shape[0]
     fdf_dtype = complex_dtype(np.result_type(stokes_q.dtype, stokes_u.dtype))
     rmsf_arr, fwhm_rmsf_radm2 = _shared_rmsf(
-        rmsynth_params,
-        fdf_options,
-        nufft_nthreads,
-        log_level,
-        fdf_dtype,
-        has_stokes_i,
+        rmsynth_params, fdf_options, nufft_nthreads, log_level, fdf_dtype
     )
 
     stokes_q, stokes_u = _match_chunks_to_fdf(
@@ -959,22 +903,6 @@ def rmsynth_3d(
     )
 
     pol_cube = stokes_q + 1j * stokes_u
-    channels_used: NDArray[np.bool_] | da.Array | None = None
-    if stokes_i_source is not None:
-        stokes_i_source = cast(da.Array, stokes_i_source.rechunk(stokes_q.chunks))
-        pixel_has_stokes_i = da.isfinite(stokes_i_source)
-        if stokes_i_model is None and stokes_i_error is not None:
-            if np.ndim(stokes_i_error) == 3:
-                stokes_i_error = da.asarray(stokes_i_error).rechunk(stokes_q.chunks)
-            pixel_has_stokes_i = pixel_has_stokes_i & finite_error(stokes_i_error)
-        # Before the reference is taken, so it follows the channels that are left
-        pol_cube = da.where(pixel_has_stokes_i, pol_cube, np.nan).astype(pol_cube.dtype)
-        if not per_pixel_rmsf:
-            channels_used = has_stokes_i
-        elif stokes_i_model is not None:
-            channels_used = pixel_has_stokes_i
-        else:
-            channels_used = da.isfinite(pol_cube)
     data_pol_cube = pol_cube
 
     # Optional per-pixel Stokes I fractional-polarization correction. Either a
@@ -1003,7 +931,7 @@ def rmsynth_3d(
     coeff_error_cube: da.Array | None = None
     coeff_names: tuple[str, ...] | None = None
     if stokes_i_model is not None:
-        stokes_i_model_cube = cast(da.Array, stokes_i_source)
+        stokes_i_model_cube = stokes_i_model.rechunk(stokes_q.chunks)
         if stokes_i_model_error is not None:
             given_error = da.asarray(stokes_i_model_error)
             if given_error.ndim == 1:
@@ -1028,7 +956,7 @@ def rmsynth_3d(
             ref_freq_hz=ref_freq_hz,
         )
     elif stokes_i is not None:
-        stokes_i = cast(da.Array, stokes_i_source)
+        stokes_i = cast(da.Array, stokes_i.rechunk(stokes_q.chunks))
         if stokes_i_error is None and estimate_stokes_i_noise:
             stokes_i_error = estimate_single_stokes_channel_noise(stokes_i)
         if model_error is not None:
@@ -1160,27 +1088,16 @@ def rmsynth_3d(
                 rmsynth_params.lam_sq_0_m2,
                 lam_sq_0_map,
             )
-        analytic_radm2 = get_fwhm_rmsf(rmsynth_params.lambda_sq_arr_m2)[0]
-        if channels_used is not None:
-            fwhm_rmsf_map = da.map_blocks(
-                _fwhm_rmsf_on_block,
-                channels_used,
-                drop_axis=0,
-                dtype=np.float64,
-                lambda_sq_arr_m2=rmsynth_params.lambda_sq_arr_m2,
-                default_radm2=analytic_radm2,
-            )
         if do_fit_rmsf:
             # Each pixel's RMSF at its own reference, as 1D fits each spectrum's,
             # from the same analytic first guess
             fwhm_rmsf_map = da.map_blocks(
                 _fit_rmsf_widths_on_block,
                 rmsf_cube,
-                *(() if fwhm_rmsf_map is None else (fwhm_rmsf_map,)),
                 drop_axis=0,
                 dtype=np.float64,
                 phi_double_arr_radm2=phi_double_arr_radm2,
-                fwhm_rmsf_radm2=analytic_radm2,
+                fwhm_rmsf_radm2=get_fwhm_rmsf(rmsynth_params.lambda_sq_arr_m2)[0],
                 fdf_options=fdf_options,
                 log_level=log_level,
             )
@@ -1210,7 +1127,6 @@ def rmsynth_3d(
         per_pixel_rmsf=rmsf_recipe,
         stokes_i_weighting=weighting,
         stokes_i_weight_alpha=weight_alpha,
-        channels_used=channels_used,
     )
 
 
