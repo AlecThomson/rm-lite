@@ -633,7 +633,10 @@ def faraday_depth_error_radm2(
     error: float | NDArray[np.floating],
     fwhm_rmsf_radm2: float | NDArray[np.floating],
 ) -> NDArray[np.floating]:
-    """1-sigma Faraday depth error: the RMSF width over twice the SNR."""
+    """1-sigma Faraday depth error: the RMSF width over twice the SNR.
+
+    An approximation. `calc_peak_stats` uses the spread of lambda^2 where it can.
+    """
     return cast("NDArray[np.floating]", fwhm_rmsf_radm2 * error / (2.0 * amplitude))
 
 
@@ -643,7 +646,7 @@ def intrinsic_angle_error_deg(
     lam_sq_0_m2: float | NDArray[np.floating],
     lambda_sq_arr_m2: NDArray[np.floating],
 ) -> NDArray[np.floating]:
-    """1-sigma error in degrees on the intrinsic angle.
+    """1-sigma error in degrees on the intrinsic angle, for equally weighted channels.
 
     Brentjens & de Bruyn 2005, eq. A.20.
     """
@@ -689,7 +692,7 @@ class FaradayPeaks(NamedTuple):
     peak_pa0_deg: NDArray[np.floating]
     """Derotated (intrinsic) polarisation angle in degrees; NaN without `lam_sq_0_m2`"""
     peak_pa0_error_deg: NDArray[np.floating]
-    """1-sigma error on the intrinsic angle; NaN without `lambda_sq_arr_m2`"""
+    """1-sigma error on the intrinsic angle; NaN without the spread of lambda^2"""
 
 
 def calc_peak_stats(
@@ -701,6 +704,7 @@ def calc_peak_stats(
     lam_sq_0_m2: float | NDArray[np.floating] | None = None,
     lambda_sq_arr_m2: NDArray[np.floating] | None = None,
     bias_correction_snr: float = 5.0,
+    lambda_sq_spread_m2: float | NDArray[np.floating] | None = None,
 ) -> FaradayPeaks:
     """Angles, debiased intensity and errors for an FDF peak already found.
 
@@ -710,21 +714,28 @@ def calc_peak_stats(
         peak_pi (float | NDArray[np.floating]): Peak polarised intensity.
         peak_rm_radm2 (float | NDArray[np.floating]): Faraday depth of the peak in rad/m^2.
         peak_fdf (complex | NDArray[np.complexfloating]): Complex FDF at the peak.
-        fwhm_rmsf_radm2 (float | NDArray[np.floating]): RMSF FWHM in rad/m^2.
+        fwhm_rmsf_radm2 (float | NDArray[np.floating]): RMSF FWHM in rad/m^2, for an
+            approximate Faraday depth error without the spread of lambda^2.
         fdf_error (float | NDArray[np.floating] | None, optional): FDF noise,
             scalar or map. Gives the errors and debiased peak. Defaults to None.
         lam_sq_0_m2 (float | NDArray[np.floating] | None, optional): Reference
             lambda^2, scalar or map. Gives the intrinsic angle. Defaults to None.
         lambda_sq_arr_m2 (NDArray[np.floating] | None, optional): Channel lambda^2
-            in m^2, for the intrinsic angle error. Defaults to None.
+            in m^2, for the default `lambda_sq_spread_m2`. Defaults to None.
         bias_correction_snr (float, optional): Debias only peaks at or above this
             SNR. Defaults to 5.0.
+        lambda_sq_spread_m2 (float | NDArray[np.floating] | None, optional): Spread
+            of lambda^2, scalar or map, from `compute_lambda_sq_spread`. Gives the
+            Faraday depth and intrinsic angle errors. Defaults to the standard
+            deviation of `lambda_sq_arr_m2`, right if every channel is used.
 
     Returns:
         FaradayPeaks: Shaped like `peak_pi`.
     """
     peak_pa_deg = polarisation_angle_deg(peak_fdf)
     blank: NDArray[np.floating] = np.full_like(peak_pi, np.nan, dtype=np.float64)
+    if lambda_sq_spread_m2 is None and lambda_sq_arr_m2 is not None:
+        lambda_sq_spread_m2 = float(np.nanstd(lambda_sq_arr_m2))
 
     if fdf_error is None:
         peak_pi_debias = peak_pi_error = peak_rm_error_radm2 = peak_pa_error_deg = blank
@@ -738,8 +749,11 @@ def calc_peak_stats(
             debias_polarised_intensity(peak_pi, peak_pi_error),
             peak_pi,
         )
-        peak_rm_error_radm2 = faraday_depth_error_radm2(
-            peak_pi, peak_pi_error, fwhm_rmsf_radm2
+        # RM is the slope of angle against lambda^2, and this the error on a slope
+        peak_rm_error_radm2 = (
+            faraday_depth_error_radm2(peak_pi, peak_pi_error, fwhm_rmsf_radm2)
+            if lambda_sq_spread_m2 is None
+            else peak_pi_error / (2.0 * peak_pi * lambda_sq_spread_m2)
         )
         peak_pa_error_deg = polarisation_angle_error_deg(peak_pi, peak_pi_error)
 
@@ -748,11 +762,12 @@ def calc_peak_stats(
     else:
         peak_pa0_deg = derotate_angle_deg(peak_pa_deg, peak_rm_radm2, lam_sq_0_m2)
 
-    if lambda_sq_arr_m2 is None or lam_sq_0_m2 is None or fdf_error is None:
+    if lambda_sq_spread_m2 is None or lam_sq_0_m2 is None or fdf_error is None:
         peak_pa0_error_deg = blank
     else:
-        peak_pa0_error_deg = intrinsic_angle_error_deg(
-            peak_pi, peak_pi_error, lam_sq_0_m2, lambda_sq_arr_m2
+        # The angle at the mean lambda^2 and the slope have independent errors
+        peak_pa0_error_deg = np.hypot(
+            peak_pa_error_deg, np.degrees(lam_sq_0_m2 * peak_rm_error_radm2)
         )
 
     return FaradayPeaks(
@@ -777,6 +792,7 @@ def calc_faraday_peaks(
     lam_sq_0_m2: float | NDArray[np.floating] | None = None,
     lambda_sq_arr_m2: NDArray[np.floating] | None = None,
     bias_correction_snr: float = 5.0,
+    lambda_sq_spread_m2: float | NDArray[np.floating] | None = None,
 ) -> FaradayPeaks:
     """Find and measure the peak of an FDF.
 
@@ -793,8 +809,8 @@ def calc_faraday_peaks(
         fwhm_rmsf_radm2 (float | NDArray[np.floating]): RMSF FWHM in rad/m^2, a
             scalar or broadcastable against the FDF without its Faraday axis.
         axis (int, optional): Faraday depth axis. Defaults to 0.
-        fdf_error, lam_sq_0_m2, lambda_sq_arr_m2, bias_correction_snr: See
-            `calc_peak_stats`.
+        fdf_error, lam_sq_0_m2, lambda_sq_arr_m2, bias_correction_snr,
+            lambda_sq_spread_m2: See `calc_peak_stats`.
 
     Returns:
         FaradayPeaks: With the Faraday depth axis reduced away.
@@ -862,6 +878,7 @@ def calc_faraday_peaks(
         lam_sq_0_m2=lam_sq_0_m2,
         lambda_sq_arr_m2=lambda_sq_arr_m2,
         bias_correction_snr=bias_correction_snr,
+        lambda_sq_spread_m2=lambda_sq_spread_m2,
     )
 
 
@@ -1249,6 +1266,35 @@ def compute_theoretical_noise(
         fdf_q_noise=float_if_scalar(fdf_complex_noise.real),
         fdf_u_noise=float_if_scalar(fdf_complex_noise.imag),
     )
+
+
+def compute_lambda_sq_spread(
+    complex_pol_error: NDArray[np.complexfloating],
+    weight_arr: NDArray[np.floating],
+    lambda_sq_arr_m2: NDArray[np.floating],
+) -> NDArray[np.floating]:
+    """The spread of lambda^2 that sets the RM error, reduced over channels only.
+
+    RM is a slope against lambda^2, so its error is `noise / (2 * peak * spread)`.
+    With inverse-variance weights, the default, the spread is the weighted standard
+    deviation of lambda^2. Other weights need each channel's noise too. NaN with
+    fewer than two channels.
+    """
+    weight_arr = zero_nonfinite(weight_arr).astype(np.float64)
+    noise_sq = weight_arr**2 * np.abs(zero_nonfinite(complex_pol_error)) ** 2
+    # No noise given, so equal in every channel
+    noise_sq = np.where(np.sum(noise_sq, axis=0) > 0, noise_sq, weight_arr**2)
+    offset_sq = (
+        broadcast_over_channels(lambda_sq_arr_m2, weight_arr)
+        - lam_sq_0_per_pixel(weight_arr, lambda_sq_arr_m2)
+    ) ** 2
+    with np.errstate(divide="ignore", invalid="ignore"):
+        spread_m2 = (
+            np.sum(weight_arr * offset_sq, axis=0)
+            / np.sum(weight_arr, axis=0)
+            * np.sqrt(np.sum(noise_sq, axis=0) / np.sum(noise_sq * offset_sq, axis=0))
+        )
+    return np.where(np.sum(weight_arr > 0, axis=0) > 1, spread_m2, np.nan)
 
 
 class RMSynthParams(NamedTuple):
@@ -1780,6 +1826,29 @@ def get_fwhm_rmsf(
     )
 
 
+def fwhm_rmsf_per_pixel(
+    weight_arr: NDArray[np.floating], lambda_sq_arr_m2: NDArray[np.floating]
+) -> NDArray[np.floating]:
+    """`get_fwhm_rmsf` over the channels each pixel gives weight.
+
+    The whole band's for a pixel with fewer than two.
+    """
+    lambda_sq_b = np.broadcast_to(
+        broadcast_over_channels(lambda_sq_arr_m2, weight_arr), weight_arr.shape
+    )
+    used = weight_arr > 0
+    range_m2 = np.max(lambda_sq_b, axis=0, initial=-np.inf, where=used) - np.min(
+        lambda_sq_b, axis=0, initial=np.inf, where=used
+    )
+    band = get_fwhm_rmsf(lambda_sq_arr_m2)
+    band_range_m2 = band.lambda_sq_range_m2
+    return cast(
+        "NDArray[np.floating]",
+        band.fwhm_rmsf_radm2
+        * (band_range_m2 / np.where(range_m2 > 0, range_m2, band_range_m2)),
+    )
+
+
 def rmsynth_nufft(
     complex_pol_arr: NDArray[np.complexfloating],
     lambda_sq_arr_m2: NDArray[np.floating],
@@ -2008,7 +2077,7 @@ def inverse_rmsynth_nufft(
 def fit_rmsf_widths(
     rmsf_arr: NDArray[np.complexfloating],
     phi_double_arr_radm2: NDArray[np.floating],
-    fwhm_rmsf_radm2: float,
+    fwhm_rmsf_radm2: float | NDArray[np.floating],
     fitting_size: float = 1.25,
     fit_real: bool = False,
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_]]:
@@ -2017,8 +2086,8 @@ def fit_rmsf_widths(
     Args:
         rmsf_arr (NDArray[np.complexfloating]): RMSFs, (n_phi_double, ...).
         phi_double_arr_radm2 (NDArray[np.floating]): Their Faraday depths.
-        fwhm_rmsf_radm2 (float): Analytic FWHM, the first guess and the value
-            where a fit fails.
+        fwhm_rmsf_radm2 (float | NDArray[np.floating]): Analytic FWHM, one or per
+            RMSF, the first guess and the value where a fit fails.
         fitting_size (float, optional): Fit window in analytic FWHMs, see
             `fit_rmsf`. Defaults to 1.25.
         fit_real (bool, optional): Fit the real part, not the amplitude.
@@ -2029,7 +2098,8 @@ def fit_rmsf_widths(
             each fit succeeded, shaped as the trailing axes of `rmsf_arr`.
     """
     spectra = nd_to_two_d(rmsf_arr)
-    fwhm_arr = np.full(spectra.shape[1], fwhm_rmsf_radm2, dtype=np.float64)
+    shape = rmsf_arr.shape[1:]
+    fwhm_arr = np.array(np.broadcast_to(fwhm_rmsf_radm2, shape), np.float64).ravel()
     status_arr = np.zeros(spectra.shape[1], dtype=bool)
     for i in trange(
         spectra.shape[1],
@@ -2045,14 +2115,13 @@ def fit_rmsf_widths(
                     spectra[:, i].real if fit_real else np.abs(spectra[:, i]),
                 ),
                 phi_double_arr_radm2=phi_double_arr_radm2,
-                fwhm_rmsf_radm2=fwhm_rmsf_radm2,
+                fwhm_rmsf_radm2=float(fwhm_arr[i]),
                 fitting_size=fitting_size,
             )
             status_arr[i] = True
         except Exception as e:
             logger.error(f"Failed to fit RMSF at pixel {i}: {e}")
             logger.warning("Setting RMSF FWHM to default value.")
-    shape = rmsf_arr.shape[1:]
     return fwhm_arr.reshape(shape), status_arr.reshape(shape)
 
 
@@ -2211,7 +2280,6 @@ def get_rmsf_nufft(
     rmsf_mask_arr = mask_arr[:, :1] if share_rmsf else mask_arr
     weight_for_cube = weight_arr[:, :1] if share_rmsf else weight_arr
 
-    fwhm_rmsf_radm2, _, _ = get_fwhm_rmsf(lambda_sq_arr_m2)
     # Calculate the RMSF at each pixel
     # The K value used to scale each RMSF must take into account
     # isolated flagged voxels data in the datacube
@@ -2219,6 +2287,12 @@ def get_rmsf_nufft(
     with np.errstate(divide="ignore", invalid="ignore"):
         scale_factor_arr = 1.0 / np.sum(weight_cube, axis=0)
         scale_factor_arr = zero_nonfinite(scale_factor_arr)
+
+    # Default to the analytical RMSF
+    fwhm_rmsf_arr = np.broadcast_to(
+        fwhm_rmsf_per_pixel(weight_cube, lambda_sq_arr_m2), num_pixels
+    ).copy()
+    fit_status_arr = np.zeros(num_pixels, dtype=bool)
 
     # Calculate the RMSF for each plane
     # finufft must have matching dtypes, so complex64 matches float32
@@ -2241,10 +2315,6 @@ def get_rmsf_nufft(
     # Clean up one cube worth of memory
     del weight_cube
 
-    # Default to the analytical RMSF
-    fwhm_rmsf_arr = np.ones(num_pixels) * fwhm_rmsf_radm2
-    fit_status_arr = np.zeros(num_pixels, dtype=bool)
-
     # Fit the RMSF main lobe
     if do_fit_rmsf:
         logger.info("Fitting main lobe in each RMSF spectrum.")
@@ -2252,7 +2322,7 @@ def get_rmsf_nufft(
         fwhm_rmsf_arr[:n_fitted], fit_status_arr[:n_fitted] = fit_rmsf_widths(
             rmsf_cube,
             phi_double_arr_radm2=phi_double_arr_radm2,
-            fwhm_rmsf_radm2=fwhm_rmsf_radm2,
+            fwhm_rmsf_radm2=fwhm_rmsf_arr[:n_fitted],
             fitting_size=rmsf_fitting_size,
             fit_real=do_fit_rmsf_real,
         )
@@ -2331,6 +2401,7 @@ fdf_params_schema = pl.Schema(
         "lam_sq_0_m2": pl.Float64,
         "ref_freq_hz": pl.Float64,
         "fwhm_rmsf_radm2": pl.Float64,
+        "lambda_sq_spread_m2": pl.Float64,
         "phi_max_scale_radm2": pl.Float64,
         "fdf_error_noise": pl.Float64,
         "fdf_q_noise": pl.Float64,
@@ -2376,6 +2447,7 @@ def get_fdf_parameters(
     complex_pol_arr: NDArray[np.complexfloating],
     lambda_sq_arr_m2: NDArray[np.floating],
     lam_sq_0_m2: float | NDArray[np.floating],
+    lambda_sq_spread_m2: float | NDArray[np.floating],
     stokes_i_reference_flux: float | NDArray[np.floating],
     theoretical_noise: TheoreticalNoise,
     fit_function: Literal["log", "linear"],
@@ -2385,9 +2457,9 @@ def get_fdf_parameters(
     """Measure the standard parameters of one FDF or a stack of them.
 
     One row per spectrum, `fdf_arr` being (n_phi,) or (n_spec, n_phi), and
-    `fwhm_rmsf_radm2` one value or one per spectrum. Assumes equal noise in Q
-    and U. Moments leave out amplitudes below `moment_threshold_snr` times the
-    theoretical noise.
+    `fwhm_rmsf_radm2` and `lambda_sq_spread_m2` one value or one per spectrum.
+    Assumes equal noise in Q and U. Moments leave out amplitudes below
+    `moment_threshold_snr` times the theoretical noise.
     """
     fdf_2d = np.atleast_2d(fdf_arr)
     n_spec, n_phi = fdf_2d.shape
@@ -2472,8 +2544,8 @@ def get_fdf_parameters(
         fwhm_rmsf_radm2=fwhm_rmsf_radm2,
         fdf_error=theoretical_noise.fdf_error_noise,
         lam_sq_0_m2=lam_sq_0_m2,
-        lambda_sq_arr_m2=lambda_sq_arr_m2,
         bias_correction_snr=bias_correction_snr,
+        lambda_sq_spread_m2=lambda_sq_spread_m2,
     )
     peak_pi_fit_debias = peak_stats.peak_pi_debias
 
@@ -2515,6 +2587,7 @@ def get_fdf_parameters(
         "lam_sq_0_m2": lam_sq_0_m2,
         "ref_freq_hz": lambda2_to_freq(np.asarray(lam_sq_0_m2)),
         "fwhm_rmsf_radm2": fwhm_rmsf_radm2,
+        "lambda_sq_spread_m2": lambda_sq_spread_m2,
         "phi_max_scale_radm2": np.pi / np.nanmin(lambda_sq_arr_m2),
         "fdf_error_noise": theoretical_noise.fdf_error_noise,
         "fdf_q_noise": theoretical_noise.fdf_q_noise,

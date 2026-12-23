@@ -714,7 +714,13 @@ def test_fdf_parameters_of_a_stack_match_each_spectrum() -> None:
     params = [s.fdf_parameters for s in synth] + [synth[0].fdf_parameters]
     per_spectrum = {
         name: np.array([float(p[name][0]) for p in params])
-        for name in ("lam_sq_0_m2", "fdf_error_noise", "fdf_q_noise", "fdf_u_noise")
+        for name in (
+            "lam_sq_0_m2",
+            "lambda_sq_spread_m2",
+            "fdf_error_noise",
+            "fdf_q_noise",
+            "fdf_u_noise",
+        )
     }
     ref_flux = np.array([1.9, 2.0, 2.1, 2.2])
     arrs = synth[0].stokes_i_arrs
@@ -737,6 +743,7 @@ def test_fdf_parameters_of_a_stack_match_each_spectrum() -> None:
     stacked = get_fdf_parameters(
         fdf_arr=fdf_stack,
         lam_sq_0_m2=per_spectrum["lam_sq_0_m2"],
+        lambda_sq_spread_m2=per_spectrum["lambda_sq_spread_m2"],
         stokes_i_reference_flux=ref_flux,
         theoretical_noise=noise(slice(None)),
         **shared,  # type: ignore[arg-type]
@@ -746,6 +753,7 @@ def test_fdf_parameters_of_a_stack_match_each_spectrum() -> None:
             get_fdf_parameters(
                 fdf_arr=fdf_stack[row],
                 lam_sq_0_m2=float(per_spectrum["lam_sq_0_m2"][row]),
+                lambda_sq_spread_m2=float(per_spectrum["lambda_sq_spread_m2"][row]),
                 stokes_i_reference_flux=float(ref_flux[row]),
                 theoretical_noise=noise(row),
                 **shared,  # type: ignore[arg-type]
@@ -1425,6 +1433,72 @@ def test_rmsynth_batch_rows_missing_stokes_i_are_the_1d_results(
         assert_frames_close(
             batch_clean.fdf_parameters[row : row + 1],
             run_rmclean_from_synth(alone).fdf_parameters,
+        )
+
+
+@pytest.mark.parametrize("weight_type", ["variance", "uniform"])
+@pytest.mark.parametrize("gap", ["none", *GAPS_HZ])
+def test_rm_error_is_the_scatter(gap: str, weight_type: str) -> None:
+    """Whatever is flagged, and whether or not the weights follow the noise."""
+    rng = np.random.default_rng(5)
+    freq_arr_hz = np.linspace(800e6, 1800e6, 125)
+    sigma = 0.3 * (freq_arr_hz / 1.1e9) ** -1.5
+    noise = rng.normal(size=(2, 2000, 125))
+    complex_pol = np.exp(2j * 30 * freq_to_lambda2(freq_arr_hz)) + sigma * (
+        noise[0] + 1j * noise[1]
+    )
+    if gap != "none":
+        complex_pol[:, in_gap(freq_arr_hz, gap)] = np.nan
+    parameters = run_rmsynth_batch(
+        freq_arr_hz,
+        complex_pol,
+        sigma * (1 + 1j),
+        phi_max_radm2=300.0,
+        d_phi_radm2=2.0,
+        weight_type=weight_type,  # type: ignore[arg-type]
+    ).fdf_parameters
+    assert parameters["peak_rm_fit_error"].median() == pytest.approx(
+        parameters["peak_rm_fit"].std(), rel=0.07
+    )
+    if weight_type == "variance":
+        pa0_deg = (parameters["peak_pa0_fit_deg"].to_numpy() + 90) % 180
+        assert parameters["peak_pa0_fit_deg_error"].median() == pytest.approx(
+            pa0_deg.std(), rel=0.07
+        )
+
+
+@pytest.mark.parametrize("gap", list(GAPS_HZ))
+@pytest.mark.parametrize(
+    "options",
+    [{}, {"do_fit_rmsf": True}, {"weight_type": "uniform"}],
+    ids=lambda options: "-".join(map(str, options.values())) or "defaults",
+)
+def test_flagged_channels_are_as_if_absent(gap: str, options: dict[str, Any]) -> None:
+    """In the errors and RMSF width, and in what RM-CLEAN makes of them."""
+    data = wide_batch()
+    flagged = in_gap(data.freq_arr_hz, gap)
+    data.complex_pol_arr[:, flagged] = np.nan
+    kept = Batch(**{k: arr[..., ~flagged] for k, arr in data._asdict().items()})
+    grid = {"phi_max_radm2": 1000.0, "d_phi_radm2": 2.0}
+    # These describe the frequency axis given
+    axis_columns = [
+        "min_freq_hz",
+        "max_freq_hz",
+        "n_channels",
+        "median_d_freq_hz",
+        "phi_max_scale_radm2",
+    ]
+    one, one_kept = (one_spectrum(d, 0, **grid, **options) for d in (data, kept))
+    batch, batch_kept = (whole_batch(d, **grid, **options) for d in (data, kept))
+    for result, expected in (
+        (one, one_kept),
+        (run_rmclean_from_synth(one), run_rmclean_from_synth(one_kept)),
+        (batch, batch_kept),
+        (run_rmclean_from_synth_batch(batch), run_rmclean_from_synth_batch(batch_kept)),
+    ):
+        assert_frames_close(
+            result.fdf_parameters.drop(axis_columns),
+            expected.fdf_parameters.drop(axis_columns),
         )
 
 

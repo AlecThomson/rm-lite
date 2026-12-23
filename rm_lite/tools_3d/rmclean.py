@@ -89,7 +89,7 @@ class RMClean3DResults(NamedTuple):
     peak_pa0_map: da.Array
     """Intrinsic polarisation angle in degrees; NaN without `lam_sq_0_m2`"""
     peak_pa0_error_map: da.Array
-    """1-sigma error on `peak_pa0_map`; NaN without `lambda_sq_arr_m2`"""
+    """1-sigma error on `peak_pa0_map`; NaN without the spread of lambda^2"""
 
 
 class _RMCleanBlockResult(NamedTuple):
@@ -124,6 +124,7 @@ def faraday_maps_on_block(
     fdf_noise: float | None,
     moment_threshold: float | None,
     lam_sq_0_m2: float,
+    lambda_sq_spread_m2: float | None,
 ) -> NDArray[np.floating]:
     """Every moment and peak map for one block, stacked, at `clean_block`'s precision.
 
@@ -134,6 +135,7 @@ def faraday_maps_on_block(
         "fdf_noise": fdf_noise,
         "moment_threshold": moment_threshold,
         "lam_sq_0_m2": lam_sq_0_m2,
+        "lambda_sq_spread_m2": lambda_sq_spread_m2,
     }
     values.update(zip(per_pixel_fields, per_pixel_blocks, strict=False))
 
@@ -152,6 +154,7 @@ def faraday_maps_on_block(
         fdf_error=values["fdf_noise"],
         lam_sq_0_m2=values["lam_sq_0_m2"],
         lambda_sq_arr_m2=lambda_sq_arr_m2,
+        lambda_sq_spread_m2=values["lambda_sq_spread_m2"],
     )
     spatial_shape = clean_block.shape[1:]
     dtype = real_dtype(clean_block.dtype)
@@ -172,11 +175,13 @@ def faraday_maps(
     lambda_sq_arr_m2: NDArray[np.floating] | None,
     fdf_noise: float | NDArray[np.floating] | da.Array | None,
     moment_threshold: float | NDArray[np.floating] | da.Array | None,
+    lambda_sq_spread_m2: float | NDArray[np.floating] | da.Array | None = None,
 ) -> dict[str, da.Array]:
     """The moment and peak maps of an FDF cube, from one task per block.
 
     Pass `fdf_units="integrated"` for a CLEAN model. Debiased maps are not
-    included, as `debias_fdf` needs neighbouring pixels. See `calc_faraday_moments`.
+    included, as `debias_fdf` needs neighbouring pixels. See `calc_faraday_moments`
+    and `calc_peak_stats`.
     """
     names = FaradayMoments._fields + FaradayPeaks._fields
     scalars = {
@@ -184,6 +189,7 @@ def faraday_maps(
         "fdf_noise": fdf_noise,
         "moment_threshold": moment_threshold,
         "lam_sq_0_m2": lam_sq_0_m2,
+        "lambda_sq_spread_m2": lambda_sq_spread_m2,
     }
     # Anything given per pixel rides along as a block argument, so a task pulls
     # its own pixels rather than the whole map.
@@ -454,6 +460,7 @@ def run_rmclean(
     fdf_noise: float | NDArray[np.floating] | da.Array | None = None,
     lam_sq_0_m2: float | NDArray[np.floating] | da.Array | None = None,
     lambda_sq_arr_m2: NDArray[np.floating] | None = None,
+    lambda_sq_spread_m2: float | NDArray[np.floating] | da.Array | None = None,
     per_pixel_rmsf: PerPixelRMSF | None = None,
     log_level: int = logging.ERROR,
     multiscale: bool = False,
@@ -498,7 +505,12 @@ def run_rmclean(
             Reference lambda^2, scalar or map, for the intrinsic angle.
             Defaults to None.
         lambda_sq_arr_m2 (NDArray[np.floating] | None, optional): Channel lambda^2
-            in m^2, for the intrinsic angle error. Defaults to None.
+            in m^2, for the default `lambda_sq_spread_m2`. Defaults to None.
+        lambda_sq_spread_m2 (float | NDArray[np.floating] | da.Array | None, optional):
+            Spread of lambda^2, scalar or map, from
+            `RMSynth3DResults.lambda_sq_spread_map`. Gives the RM and intrinsic
+            angle errors. Defaults to the standard deviation of `lambda_sq_arr_m2`,
+            right if every pixel uses every channel.
         per_pixel_rmsf (PerPixelRMSF | None, optional): Build each block's RMSF in
             its CLEAN task, in place of a cube `rmsf`. Defaults to None.
         log_level (int, optional): `rm_lite` log level while chunks run. Per-pixel
@@ -598,6 +610,7 @@ def run_rmclean(
         lambda_sq_arr_m2=lambda_sq_arr_m2,
         fdf_noise=fdf_noise,
         moment_threshold=moment_threshold,
+        lambda_sq_spread_m2=lambda_sq_spread_m2,
     )
 
     return RMClean3DResults(
@@ -707,7 +720,7 @@ def run_rmclean_from_synth(
         moment_threshold=moment_threshold,
         fdf_noise=fdf_error_noise,
         lam_sq_0_m2=rm_synth_3d_results.lam_sq_0_map,
-        lambda_sq_arr_m2=rm_synth_3d_results.lambda_sq_arr_m2,
+        lambda_sq_spread_m2=rm_synth_3d_results.lambda_sq_spread_map,
         log_level=log_level,
         multiscale=multiscale,
         multiscale_scales=multiscale_scales,
