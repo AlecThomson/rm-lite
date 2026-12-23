@@ -21,6 +21,7 @@ from rm_lite.utils.synthesis import (
     StokesData,
     calc_faraday_moments,
     calc_faraday_peaks,
+    calc_peak_stats,
     calculate_sigma_add,
     cdf_percentile,
     compute_rmsynth_params,
@@ -30,6 +31,7 @@ from rm_lite.utils.synthesis import (
     debias_polarised_intensity,
     freq_to_lambda2,
     get_fwhm_rmsf,
+    intrinsic_angle_error_deg,
     lambda2_to_freq,
     make_double_phi_arr,
     make_phi_arr,
@@ -467,6 +469,27 @@ def test_peaks_blank_what_they_were_not_given():
     )
     assert np.isfinite(no_channels.peak_pa0_deg)
     assert np.isnan(no_channels.peak_pa0_error_deg)
+
+
+def test_intrinsic_angle_error_of_equally_weighted_channels():
+    """Is Brentjens & de Bruyn's, but for the degrees of freedom they take off."""
+    n_chan = 125
+    lambda_sq_arr_m2 = freq_to_lambda2(np.linspace(800e6, 1800e6, n_chan))
+    lam_sq_0_m2 = float(np.mean(lambda_sq_arr_m2))
+    peaks = calc_peak_stats(
+        peak_pi=2.0,
+        peak_rm_radm2=37.3,
+        peak_fdf=2.0 + 0.0j,
+        fwhm_rmsf_radm2=40.0,
+        fdf_error=0.1,
+        lam_sq_0_m2=lam_sq_0_m2,
+        lambda_sq_arr_m2=lambda_sq_arr_m2,
+    )
+    np.testing.assert_allclose(
+        intrinsic_angle_error_deg(2.0, 0.1, lam_sq_0_m2, lambda_sq_arr_m2),
+        peaks.peak_pa0_error_deg * np.sqrt((n_chan - 1) / (n_chan - 2)),
+        rtol=1e-12,
+    )
 
 
 def test_peaks_debias_leaves_low_snr_peaks_alone():
