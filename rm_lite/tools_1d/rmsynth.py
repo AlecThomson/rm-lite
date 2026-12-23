@@ -235,8 +235,8 @@ def _warn_if_extrapolated(
     stokes_i_error_arr: NDArray[np.floating] | None,
 ) -> None:
     """Warn of channels `used` beyond the Stokes I their model was fitted to."""
-    if stokes_i_arr is None or stokes_i_error_arr is None:
-        return
+    assert stokes_i_arr is not None
+    assert stokes_i_error_arr is not None
     fitted = used & np.isfinite(stokes_i_arr) & np.isfinite(stokes_i_error_arr)
     low = np.where(fitted, freq_arr_hz, np.inf).min(axis=-1, keepdims=True)
     high = np.where(fitted, freq_arr_hz, -np.inf).max(axis=-1, keepdims=True)
