@@ -1627,3 +1627,44 @@ def test_reference_flux_is_exact_in_a_band_gap(
     ref_flux = require(result.stokes_i_ref_flux_map).compute()[0]
     assert ref_flux[0] == pytest.approx(1.0 if fit_function == "log" else 2.0, rel=1e-4)
     assert np.isnan(ref_flux[1])
+
+
+def test_supplied_model_gap_is_as_flagged_qu(
+    chunked: Callable[..., da.Array],
+) -> None:
+    """A gap in one pixel's model does not blank it: its channels there are as if
+    flagged in Q and U."""
+    cube = make_stokes_i_cube(noise=0.01)
+    model = make_stokes_i_cube().stokes_i
+    missing = cube.freq_arr_hz > 950e6
+    model_gap = model.copy()
+    model_gap[missing, 1, 2] = np.nan
+    flagged_q = cube.stokes_q.copy()
+    flagged_q[missing, 1, 2] = np.nan
+
+    def synth(
+        stokes_q: NDArray[np.floating], stokes_i_model: NDArray[np.floating]
+    ) -> RMSynth3DResults:
+        return rmsynth_3d(
+            chunked(stokes_q),
+            chunked(cube.stokes_u),
+            cube.freq_arr_hz,
+            stokes_i_model=chunked(stokes_i_model),
+            lam_sq_0_m2="per_pixel",
+            stokes_i_weight_alpha=-0.8,
+            d_phi_radm2=D_PHI_RADM2,
+            phi_max_radm2=200.0,
+        )
+
+    result, expected = synth(cube.stokes_q, model_gap), synth(flagged_q, model)
+    for name in ("fdf_dirty_cube", "rmsf_cube", "lam_sq_0_map", "stokes_i_alpha_map"):
+        actual = np.asarray(require(getattr(result, name)))
+        assert np.isfinite(actual).all()
+        np.testing.assert_allclose(
+            actual, np.asarray(getattr(expected, name)), rtol=1e-6, err_msg=name
+        )
+    np.testing.assert_allclose(
+        np.asarray(result.theoretical_noise.fdf_error_noise),
+        np.asarray(expected.theoretical_noise.fdf_error_noise),
+        rtol=1e-6,
+    )

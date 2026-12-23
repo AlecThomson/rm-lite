@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from importlib import resources
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -14,7 +15,12 @@ from rm_lite.tools_1d.rmclean import (
     run_rmclean_from_synth,
     run_rmclean_from_synth_batch,
 )
-from rm_lite.tools_1d.rmsynth import RMSynth1DResults, run_rmsynth, run_rmsynth_batch
+from rm_lite.tools_1d.rmsynth import (
+    RMSynth1DBatchResults,
+    RMSynth1DResults,
+    run_rmsynth,
+    run_rmsynth_batch,
+)
 from rm_lite.utils import clean as clean_mod
 from rm_lite.utils.fitting import power_law
 from rm_lite.utils.logging import logger
@@ -1306,3 +1312,236 @@ def test_reference_flux_is_exact_in_a_band_gap(
         assert row["peak_pi_fit_debias"] / row["frac_pol"] == pytest.approx(
             ref_flux, rel=1e-6
         )
+
+
+GAPS_HZ = {"edge": (1300e6, np.inf), "mid_band": (1100e6, 1400e6)}
+
+
+def in_gap(freq_arr_hz: NDArray[np.floating], gap: str) -> NDArray[np.bool_]:
+    low, high = GAPS_HZ[gap]
+    return (freq_arr_hz > low) & (freq_arr_hz < high)
+
+
+def wide_batch(stokes_i_noise: float = 0.01) -> Batch:
+    """Three sources over 125 channels, 800 to 1800 MHz, the first at 30 rad/m^2."""
+    rng = np.random.default_rng(125)
+    freq_arr_hz = np.linspace(800e6, 1800e6, 125)
+    rm = np.array([[30.0], [-75.0], [140.0]])
+    alpha = np.array([[-0.8], [-0.3], [-1.1]])
+    stokes_i = (freq_arr_hz / 1.1e9) ** alpha
+    complex_pol = 0.1 * stokes_i * np.exp(2j * rm * freq_to_lambda2(freq_arr_hz))
+    noise = rng.normal(size=(3, *complex_pol.shape))
+    return Batch(
+        freq_arr_hz=freq_arr_hz,
+        complex_pol_arr=complex_pol + 0.01 * (noise[0] + 1j * noise[1]),
+        complex_pol_error=np.full(complex_pol.shape, 0.01 * (1 + 1j)),
+        stokes_i_arr=stokes_i + stokes_i_noise * noise[2],
+        stokes_i_error_arr=np.full(stokes_i.shape, 0.01),
+    )
+
+
+def one_spectrum(data: Batch, row: int, **kwargs: Any) -> RMSynth1DResults:
+    return run_rmsynth(
+        data.freq_arr_hz,
+        data.complex_pol_arr[row],
+        data.complex_pol_error[row],
+        stokes_i_arr=data.stokes_i_arr[row],
+        stokes_i_error_arr=data.stokes_i_error_arr[row],
+        **kwargs,
+    )
+
+
+def whole_batch(data: Batch, **kwargs: Any) -> RMSynth1DBatchResults:
+    return run_rmsynth_batch(
+        data.freq_arr_hz,
+        data.complex_pol_arr,
+        data.complex_pol_error,
+        stokes_i_arr=data.stokes_i_arr,
+        stokes_i_error_arr=data.stokes_i_error_arr,
+        **kwargs,
+    )
+
+
+def assert_same_parameters(
+    result: RMSynth1DResults | RMSynth1DBatchResults,
+    expected: RMSynth1DResults | RMSynth1DBatchResults,
+) -> None:
+    """The channels used, and every parameter of the synthesis and its clean."""
+    np.testing.assert_array_equal(
+        result.stokes_i_arrs.flag_arr, expected.stokes_i_arrs.flag_arr
+    )
+    assert_frames_close(result.fdf_parameters, expected.fdf_parameters)
+    cleaned = [
+        run_rmclean_from_synth(synth)
+        if isinstance(synth, RMSynth1DResults)
+        else run_rmclean_from_synth_batch(synth)
+        for synth in (result, expected)
+    ]
+    assert_frames_close(cleaned[0].fdf_parameters, cleaned[1].fdf_parameters)
+
+
+@pytest.mark.parametrize("gap", list(GAPS_HZ))
+@pytest.mark.parametrize("blank", ["stokes_i_arr", "stokes_i_error_arr"])
+def test_qu_channels_without_stokes_i_are_used(gap: str, blank: str) -> None:
+    """The fitted model divides them, so where it is exact, missing Stokes I
+    changes nothing."""
+    data = wide_batch(stokes_i_noise=0.0)
+    blanked = getattr(data, blank).copy()
+    blanked[:, in_gap(data.freq_arr_hz, gap)] = np.nan
+    missing = data._replace(**{blank: blanked})
+    assert one_spectrum(missing, 0).stokes_i_arrs.flag_arr.all()
+    assert_same_parameters(one_spectrum(missing, 0), one_spectrum(data, 0))
+    assert_same_parameters(whole_batch(missing), whole_batch(data))
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"do_fit_rmsf": True},
+        {"stokes_i_weighting": "per_pixel"},
+        {"weight_type": "uniform"},
+        {"weight_type": "briggs", "robust": 0.0},
+        {"model_error": "linear"},
+    ],
+    ids=lambda options: "-".join(map(str, options.values())) or "defaults",
+)
+def test_rmsynth_batch_rows_missing_stokes_i_are_the_1d_results(
+    options: dict[str, Any],
+) -> None:
+    """Spectra missing Stokes I at the band edge, in mid-band and nowhere give in
+    one batch what each gives alone."""
+    data = wide_batch()
+    data.stokes_i_arr[0, in_gap(data.freq_arr_hz, "edge")] = np.nan
+    data.stokes_i_arr[1, in_gap(data.freq_arr_hz, "mid_band")] = np.nan
+    batch = whole_batch(data, **options)
+    batch_clean = run_rmclean_from_synth_batch(batch)
+    for row in range(3):
+        alone = one_spectrum(data, row, **options)
+        np.testing.assert_array_equal(
+            batch.stokes_i_arrs.flag_arr[row], alone.stokes_i_arrs.flag_arr
+        )
+        assert_frames_close(batch.fdf_parameters[row : row + 1], alone.fdf_parameters)
+        assert_frames_close(
+            batch_clean.fdf_parameters[row : row + 1],
+            run_rmclean_from_synth(alone).fdf_parameters,
+        )
+
+
+def test_a_spectrum_with_no_stokes_i_at_all() -> None:
+    """Alone it is an error, in a batch only its own row is blank."""
+    data = wide_batch()
+    expected = whole_batch(data).fdf_parameters
+    data.stokes_i_arr[0] = np.nan
+    with pytest.raises(ValueError, match="All channels have been masked"):
+        one_spectrum(data, 0)
+    parameters = whole_batch(data).fdf_parameters
+    assert np.isnan(parameters["peak_rm_fit"][0])
+    assert_frames_close(parameters[1:], expected[1:])
+
+
+def test_extrapolated_stokes_i_model_must_be_usable() -> None:
+    """A fit that crosses zero beyond its Stokes I cannot divide the Q/U there, so
+    1D takes the flat model it takes for any other unusable fit."""
+    data = wide_batch()
+    edge = in_gap(data.freq_arr_hz, "edge")
+    data.stokes_i_arr[0] = np.where(edge, np.nan, 3 - data.freq_arr_hz / 500e6)
+    result = one_spectrum(data, 0, fit_function="linear", fit_order=1)
+    np.testing.assert_allclose(
+        result.stokes_i_arrs.stokes_i_model_arr,
+        np.nanmean(data.stokes_i_arr[0]),
+        rtol=1e-6,
+    )
+
+
+@pytest.mark.parametrize("gap", list(GAPS_HZ))
+def test_supplied_model_gap_is_as_flagged_qu(gap: str) -> None:
+    """A supplied model divides the channels it covers, whatever Stokes I is
+    missing, and the rest are as if Q and U were flagged there."""
+    data = wide_batch(stokes_i_noise=0.0)
+    model = data.stokes_i_arr.copy()
+    missing = in_gap(data.freq_arr_hz, gap)
+    data.stokes_i_arr[:, missing] = np.nan
+    flagged = data._replace(complex_pol_arr=data.complex_pol_arr.copy())
+    flagged.complex_pol_arr[0, missing] = np.nan
+    model_gap = model.copy()
+    model_gap[0, missing] = np.nan
+
+    def supplied(stokes_i_model: NDArray[np.floating]) -> dict[str, Any]:
+        return {
+            "stokes_i_model_arr": stokes_i_model,
+            "stokes_i_model_error": np.zeros(stokes_i_model.shape),
+        }
+
+    assert whole_batch(data, **supplied(model)).stokes_i_arrs.flag_arr.all()
+    assert_same_parameters(
+        whole_batch(data, **supplied(model_gap)),
+        whole_batch(flagged, **supplied(model)),
+    )
+    assert one_spectrum(data, 0, **supplied(model[0])).stokes_i_arrs.flag_arr.all()
+    assert_same_parameters(
+        one_spectrum(data, 0, **supplied(model_gap[0])),
+        one_spectrum(flagged, 0, **supplied(model[0])),
+    )
+
+
+def warnings_of(caplog: pytest.LogCaptureFixture, text: str) -> list[str]:
+    """The warnings logged that contain `text`, clearing the log."""
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING and text in record.getMessage()
+    ]
+    caplog.clear()
+    return messages
+
+
+def test_warns_once_of_an_extrapolated_stokes_i_model(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only of Q/U beyond the Stokes I fitted: not in a gap, nor where Q and U are
+    flagged too. A batch warns once, however many spectra."""
+    data = wide_batch()
+    edge = in_gap(data.freq_arr_hz, "edge")
+    data.stokes_i_arr[:2, edge] = np.nan
+    data.stokes_i_arr[2, in_gap(data.freq_arr_hz, "mid_band")] = np.nan
+    data.complex_pol_arr[0, -5:] = np.nan
+    data.complex_pol_arr[1, edge] = np.nan
+    n_extrapolated = edge.sum() - 5
+    top_mhz = data.freq_arr_hz[~edge].max() / 1e6
+    with caplog.at_level(logging.WARNING, logger="rm-lite"):
+        one_spectrum(data, 0)
+        (message,) = warnings_of(caplog, "extrapolated")
+        assert f"{n_extrapolated} of 120 channels" in message
+        assert f"800.0 to {top_mhz:.1f} MHz" in message
+        whole_batch(data)
+        (message,) = warnings_of(caplog, "extrapolated")
+        assert "1 of 3 spectra" in message
+        assert f"up to {n_extrapolated} channels" in message
+        for row in (1, 2):
+            one_spectrum(data, row)
+        assert not warnings_of(caplog, "extrapolated")
+
+
+def test_warns_once_of_channels_a_supplied_model_lacks(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    data = wide_batch()
+    missing = in_gap(data.freq_arr_hz, "edge")
+    model = data.stokes_i_arr.copy()
+    model[:2, missing] = np.nan
+    data.complex_pol_arr[0, -5:] = np.nan
+    n_dropped = missing.sum() - 5
+    top_mhz = data.freq_arr_hz[~missing].max() / 1e6
+    no_error = np.zeros(model.shape)
+    with caplog.at_level(logging.WARNING, logger="rm-lite"):
+        one_spectrum(
+            data, 0, stokes_i_model_arr=model[0], stokes_i_model_error=no_error[0]
+        )
+        (message,) = warnings_of(caplog, "Dropped")
+        assert f"{n_dropped} of 120 channels" in message
+        assert f"800.0 to {top_mhz:.1f} MHz" in message
+        whole_batch(data, stokes_i_model_arr=model, stokes_i_model_error=no_error)
+        (message,) = warnings_of(caplog, "Dropped")
+        assert "2 of 3 spectra" in message
+        assert f"up to {missing.sum()} channels" in message

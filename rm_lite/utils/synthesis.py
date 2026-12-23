@@ -1094,26 +1094,26 @@ def create_fractional_spectra(
         msg = "If `stokes_i_model_arr` is not provided, `stokes_i_arr` and `stokes_i_error_arr` must also be provided."
         raise ValueError(msg)
 
-    # Flag out NaNs
-    no_nan_idx = (
+    # Fitted where there is Stokes I, the model then divides every Q/U channel
+    fit_idx = (
         no_nan_idx
         & np.isfinite(stokes_data.stokes_i_arr)
         & np.isfinite(stokes_data.stokes_i_error_arr)
     )
     logger.debug(f"{ref_freq_hz=}")
 
-    if (~no_nan_idx).all():
+    if (~fit_idx).all():
         msg = "All channels have been masked!"
         raise ValueError(msg)
 
-    check_snr_cut_has_error(fit_options, stokes_data.stokes_i_error_arr[no_nan_idx])
+    check_snr_cut_has_error(fit_options, stokes_data.stokes_i_error_arr[fit_idx])
 
     # Apply flagging here since fitting will fail if NaNs are present
     fit_result = fit_stokes_i_model(
-        freq_arr_hz=stokes_data.freq_arr_hz[no_nan_idx],
+        freq_arr_hz=stokes_data.freq_arr_hz[fit_idx],
         ref_freq_hz=ref_freq_hz,
-        stokes_i_arr=stokes_data.stokes_i_arr[no_nan_idx],
-        stokes_i_error_arr=stokes_data.stokes_i_error_arr[no_nan_idx],
+        stokes_i_arr=stokes_data.stokes_i_arr[fit_idx],
+        stokes_i_error_arr=stokes_data.stokes_i_error_arr[fit_idx],
         options=fit_options,
     )
     if fit_result is None:
@@ -1121,13 +1121,14 @@ def create_fractional_spectra(
         logger.warning(msg)
         return None
 
-    i_good = stokes_data.stokes_i_arr[no_nan_idx]
+    i_good = stokes_data.stokes_i_arr[fit_idx]
+    # In every channel it divides, not only those it was fitted to
     model_good = fit_result.stokes_i_model_func(
         stokes_data.freq_arr_hz[no_nan_idx] / ref_freq_hz,
         *np.asarray(fit_result.popt),
     )
     noise_floor = model_noise_floor(
-        stokes_data.stokes_i_error_arr[no_nan_idx], fit_options.model_floor_sigma
+        stokes_data.stokes_i_error_arr[fit_idx], fit_options.model_floor_sigma
     )
     if not model_is_usable(model_good, noise_floor):
         logger.warning(
