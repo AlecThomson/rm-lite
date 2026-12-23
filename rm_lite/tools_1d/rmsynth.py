@@ -187,6 +187,67 @@ def _spectrum_alpha(
     return alpha if np.isfinite(alpha) else 0.0
 
 
+def _warn_of_channels(
+    message: str,
+    affected: NDArray[np.bool_],
+    has_qu: NDArray[np.bool_],
+    freq_arr_hz: NDArray[np.floating],
+) -> None:
+    """Log `message` once if any channel is `affected`, with how many and the band
+    of the rest for one spectrum, or how many spectra for a batch."""
+    if not affected.any():
+        return
+    n_affected = affected.sum(axis=-1)
+    if affected.ndim == 1:
+        count = f"{n_affected} of {has_qu.sum()} channels"
+        rest_mhz = freq_arr_hz[has_qu & ~affected] / 1e6
+        if rest_mhz.size:
+            count += (
+                f"; the rest cover {rest_mhz.min():.1f} to {rest_mhz.max():.1f} MHz"
+            )
+    else:
+        n_spec = np.count_nonzero(n_affected)
+        count = f"{n_spec} of {len(affected)} spectra, up to {n_affected.max()} channels each"
+    logger.warning(f"{message} in {count}")
+
+
+def _drop_without_model(
+    freq_arr_hz: NDArray[np.floating],
+    complex_pol_arr: NDArray[np.complexfloating],
+    stokes_i_model_arr: NDArray[np.floating],
+) -> NDArray[np.complexfloating]:
+    """Q + iU, blank where the supplied model is, as if it were flagged there."""
+    has_qu = np.isfinite(complex_pol_arr)
+    has_model = np.isfinite(stokes_i_model_arr)
+    _warn_of_channels(
+        "Dropped Q/U without a finite Stokes I model",
+        has_qu & ~has_model,
+        has_qu,
+        freq_arr_hz,
+    )
+    return np.where(has_model, complex_pol_arr, complex_pol_arr.dtype.type(np.nan))
+
+
+def _warn_if_extrapolated(
+    freq_arr_hz: NDArray[np.floating],
+    used: NDArray[np.bool_],
+    stokes_i_arr: NDArray[np.floating] | None,
+    stokes_i_error_arr: NDArray[np.floating] | None,
+) -> None:
+    """Warn of channels `used` beyond the Stokes I their model was fitted to."""
+    if stokes_i_arr is None or stokes_i_error_arr is None:
+        return
+    fitted = used & np.isfinite(stokes_i_arr) & np.isfinite(stokes_i_error_arr)
+    low = np.where(fitted, freq_arr_hz, np.inf).min(axis=-1, keepdims=True)
+    high = np.where(fitted, freq_arr_hz, -np.inf).max(axis=-1, keepdims=True)
+    _warn_of_channels(
+        "Stokes I model extrapolated",
+        used & ((freq_arr_hz < low) | (freq_arr_hz > high)),
+        used,
+        freq_arr_hz,
+    )
+
+
 def run_rmsynth(
     freq_arr_hz: NDArray[np.floating],
     complex_pol_arr: NDArray[np.complexfloating],
@@ -218,6 +279,10 @@ def run_rmsynth(
 ) -> RMSynth1DResults:
     """Run RM-synthesis on one spectrum.
 
+    Q/U channels without Stokes I are used too, divided by the model fitted to the
+    channels that have it. If that extrapolates the model there is a warning, and
+    a negative `fit_order` is safer.
+
     Args:
         freq_arr_hz (NDArray[np.floating]): Frequencies in Hz.
         complex_pol_arr (NDArray[np.complexfloating]): Q + iU. Its dtype sets
@@ -228,7 +293,8 @@ def run_rmsynth(
         stokes_i_error_arr (NDArray[np.floating] | None, optional): Stokes I
             errors. Defaults to None.
         stokes_i_model_arr (NDArray[np.floating] | None, optional): Stokes I
-            model, used in place of a fit. Defaults to None.
+            model, used in place of a fit. Q/U channels where it is not finite are
+            dropped, with a warning. Defaults to None.
         stokes_i_model_error (NDArray[np.floating] | None, optional): Error on
             the supplied model. Defaults to None.
         phi_max_radm2 (float | None, optional): Maximum Faraday depth. Defaults to None.
@@ -342,6 +408,14 @@ def _run_rmsynth(
     Returns:
         RMSynth1DResults: See `run_rmsynth`.
     """
+    if not ignore_stokes_i and stokes_data.stokes_i_model_arr is not None:
+        stokes_data = stokes_data._replace(
+            complex_pol_arr=_drop_without_model(
+                stokes_data.freq_arr_hz,
+                stokes_data.complex_pol_arr,
+                stokes_data.stokes_i_model_arr,
+            )
+        )
 
     weighting = (
         fdf_options.stokes_i_weighting
@@ -377,6 +451,13 @@ def _run_rmsynth(
             stokes_data = fractional_stokes_data.stokes_data
             no_nan_idx = fractional_stokes_data.no_nan_idx
             fit_result = fractional_stokes_data.fit_result
+        if fit_result is not None:
+            _warn_if_extrapolated(
+                stokes_data.freq_arr_hz,
+                no_nan_idx,
+                stokes_data.stokes_i_arr,
+                stokes_data.stokes_i_error_arr,
+            )
 
     # Perform RM-synthesis on the spectrum
     all_flagged = (~no_nan_idx).all()
@@ -620,7 +701,8 @@ def run_rmsynth_batch(
     axis. The options mean what they do in `rmsynth_3d`, with a spectrum for a
     pixel, but the reference lambda^2 and weighting spectral index default to
     "per_pixel": each spectrum's own, so each row is what `run_rmsynth` gives
-    that spectrum, whatever else is in the batch.
+    that spectrum, whatever else is in the batch. Q/U channels without Stokes I
+    are used as there, with one warning for the whole batch.
 
     Args:
         freq_arr_hz (NDArray[np.floating]): Frequencies in Hz, (n_chan,).
@@ -632,7 +714,7 @@ def run_rmsynth_batch(
         stokes_i_error_arr (NDArray[np.floating] | None, optional): Stokes I
             errors, (n_spec, n_chan) or (n_chan,). Defaults to None.
         stokes_i_model_arr (NDArray[np.floating] | None, optional): Stokes I
-            model, (n_spec, n_chan). Defaults to None.
+            model, (n_spec, n_chan), used as in `run_rmsynth`. Defaults to None.
         stokes_i_model_error (NDArray[np.floating] | None, optional): Error on
             `stokes_i_model_arr`, (n_spec, n_chan) or (n_chan,). Defaults to None.
         spectrum_ids (Sequence[Any] | NDArray[Any] | None, optional): Values for
@@ -667,6 +749,10 @@ def run_rmsynth_batch(
         )
         stokes_i_arr = None
     has_stokes_i = stokes_i_arr is not None or stokes_i_model_arr is not None
+    if stokes_i_model_arr is not None:
+        complex_pol_arr = _drop_without_model(
+            freq_arr_hz, complex_pol_arr, stokes_i_model_arr
+        )
     qu_flagged = ~(np.isfinite(complex_pol_arr) & np.isfinite(complex_pol_error))
     if stokes_i_arr is not None:
         # As 1D, Stokes I is fitted on the channels Q and U have
@@ -802,9 +888,10 @@ def run_rmsynth_batch(
             complex_pol_arr.imag, complex_pol_error.imag, model_arr, division_error
         )
         frac_pol_arr, frac_pol_error = q_frac + 1j * u_frac, q_error + 1j * u_error
-        if stokes_i_arr is not None and stokes_i_error_arr is not None:
-            flag_arr &= np.isfinite(stokes_i_arr) & np.isfinite(
-                np.broadcast_to(stokes_i_error_arr, (n_spec, n_chan))
+        flag_arr &= np.isfinite(model_arr)
+        if stokes_i_model_arr is None:
+            _warn_if_extrapolated(
+                freq_arr_hz, flag_arr, stokes_i_arr, stokes_i_error_arr
             )
 
     fdf_parameters = get_fdf_parameters(

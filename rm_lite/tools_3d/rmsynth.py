@@ -721,13 +721,15 @@ def rmsynth_3d(
         complex_pol_error (NDArray[np.complexfloating] | da.Array | None, optional):
             Q + iU error, (n_freq,) or (n_freq, ny, nx), for the theoretical noise,
             keeping Q and U apart. Defaults to the error `weight_arr` implies.
-        stokes_i (da.Array | None, optional): Stokes I cube to fit per pixel.
+        stokes_i (da.Array | None, optional): Stokes I cube to fit per pixel. The
+            fit divides every Q/U channel, those without Stokes I included.
             Defaults to None.
         stokes_i_error (NDArray[np.floating] | da.Array | None, optional): Stokes I
             error, (n_freq,) or (n_freq, ny, nx), to weight the fit and measure
             SNR. Defaults to None.
         stokes_i_model (da.Array | None, optional): Stokes I model cube, used as
-            given in place of `stokes_i`. Defaults to None.
+            given in place of `stokes_i`. Q/U channels where it is not finite are
+            dropped. Defaults to None.
         stokes_i_model_error (NDArray[np.floating] | da.Array | None, optional):
             Error on `stokes_i_model`, (n_freq,) or (n_freq, ny, nx), added to the
             Q/U errors. Defaults to None.
@@ -903,6 +905,10 @@ def rmsynth_3d(
     )
 
     pol_cube = stokes_q + 1j * stokes_u
+    if stokes_i_model is not None:
+        # Nothing to divide Q and U by, so as if they were flagged there
+        has_model = da.isfinite(stokes_i_model.rechunk(stokes_q.chunks))
+        pol_cube = da.where(has_model, pol_cube, fdf_dtype.type(np.nan))
     data_pol_cube = pol_cube
 
     # Optional per-pixel Stokes I fractional-polarization correction. Either a

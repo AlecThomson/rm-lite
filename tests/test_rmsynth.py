@@ -1460,7 +1460,6 @@ def test_supplied_model_gap_is_as_flagged_qu(gap: str) -> None:
     missing, and the rest are as if Q and U were flagged there."""
     data = wide_batch(stokes_i_noise=0.0)
     model = data.stokes_i_arr.copy()
-    no_error = np.zeros_like(model)
     missing = in_gap(data.freq_arr_hz, gap)
     data.stokes_i_arr[:, missing] = np.nan
     flagged = data._replace(complex_pol_arr=data.complex_pol_arr.copy())
@@ -1469,14 +1468,16 @@ def test_supplied_model_gap_is_as_flagged_qu(gap: str) -> None:
     model_gap[0, missing] = np.nan
 
     def supplied(stokes_i_model: NDArray[np.floating]) -> dict[str, Any]:
-        return {"stokes_i_model_arr": stokes_i_model, "stokes_i_model_error": no_error}
+        return {
+            "stokes_i_model_arr": stokes_i_model,
+            "stokes_i_model_error": np.zeros(stokes_i_model.shape),
+        }
 
     assert whole_batch(data, **supplied(model)).stokes_i_arrs.flag_arr.all()
     assert_same_parameters(
         whole_batch(data, **supplied(model_gap)),
         whole_batch(flagged, **supplied(model)),
     )
-    no_error = no_error[0]
     assert one_spectrum(data, 0, **supplied(model[0])).stokes_i_arrs.flag_arr.all()
     assert_same_parameters(
         one_spectrum(data, 0, **supplied(model_gap[0])),
@@ -1516,7 +1517,7 @@ def test_warns_once_of_an_extrapolated_stokes_i_model(
         whole_batch(data)
         (message,) = warnings_of(caplog, "extrapolated")
         assert "1 of 3 spectra" in message
-        assert f"at most {n_extrapolated} channels" in message
+        assert f"up to {n_extrapolated} channels" in message
         for row in (1, 2):
             one_spectrum(data, row)
         assert not warnings_of(caplog, "extrapolated")
@@ -1543,4 +1544,4 @@ def test_warns_once_of_channels_a_supplied_model_lacks(
         whole_batch(data, stokes_i_model_arr=model, stokes_i_model_error=no_error)
         (message,) = warnings_of(caplog, "Dropped")
         assert "2 of 3 spectra" in message
-        assert f"at most {missing.sum()} channels" in message
+        assert f"up to {missing.sum()} channels" in message

@@ -1729,16 +1729,14 @@ def ref_flux_from_block(
     ref_freq_hz: RefFreqHz,
 ) -> NDArray[np.floating]:
     """Interpolate a Stokes I model cube block at the reference frequency ->
-    (cy, cx) reference-flux map block."""
+    (cy, cx) reference-flux map block, by `interp_model_flux`."""
     _, cy, cx = model_block.shape
     ref_flux = np.full((cy, cx), np.nan, dtype=np.float64)
     for y in range(cy):
         for x in range(cx):
-            spec = model_block[:, y, x]
-            if np.isfinite(spec).all():
-                ref_flux[y, x] = interp_model_flux(
-                    ref_freq_for_pixel(ref_freq_hz, y, x), freq_arr_hz, spec
-                )
+            ref_flux[y, x] = interp_model_flux(
+                ref_freq_for_pixel(ref_freq_hz, y, x), freq_arr_hz, model_block[:, y, x]
+            )
     return ref_flux
 
 
@@ -1747,19 +1745,19 @@ def alpha_from_model_block(
     freq_arr_hz: NDArray[np.floating],
     ref_freq_hz: RefFreqHz,
 ) -> NDArray[np.floating]:
-    """Spectral index at the reference frequency from a supplied model; NaN where
-    the model is not finite.
+    """Spectral index at the reference frequency from a supplied model's finite
+    channels; NaN with fewer than two.
     """
     _, cy, cx = model_block.shape
     alpha = np.full((cy, cx), np.nan, dtype=np.float64)
     for y in range(cy):
         for x in range(cx):
             spec = model_block[:, y, x]
-            if not np.isfinite(spec).all():
+            good = np.isfinite(spec)
+            if np.count_nonzero(good) < 2:
                 continue
-            value = float(
-                _alpha_at_ref(spec, freq_arr_hz, ref_freq_for_pixel(ref_freq_hz, y, x))
-            )
+            ref_freq = ref_freq_for_pixel(ref_freq_hz, y, x)
+            value = float(_alpha_at_ref(spec[good], freq_arr_hz[good], ref_freq))
             alpha[y, x] = value if np.isfinite(value) else 0.0
     return alpha
 

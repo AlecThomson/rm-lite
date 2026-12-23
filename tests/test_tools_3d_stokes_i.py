@@ -1651,6 +1651,7 @@ def test_supplied_model_gap_is_as_flagged_qu(
             cube.freq_arr_hz,
             stokes_i_model=chunked(stokes_i_model),
             lam_sq_0_m2="per_pixel",
+            stokes_i_weight_alpha=-0.8,
             d_phi_radm2=D_PHI_RADM2,
             phi_max_radm2=200.0,
         )
